@@ -43,6 +43,7 @@ class AdManageKitConfigTest {
         // Reliability
         assertFalse(AdManageKitConfig.autoRetryFailedAds)
         assertEquals(3, AdManageKitConfig.maxRetryAttempts)
+        assertNull(AdManageKitConfig.bannerMaxRetryAttempts)
         assertEquals(5, AdManageKitConfig.circuitBreakerThreshold)
         assertEquals(300.seconds, AdManageKitConfig.circuitBreakerResetTimeout)
 

@@ -97,7 +97,17 @@ object AdManageKitConfig {
      * Default: 3
      */
     var maxRetryAttempts: Int = 3
-    
+
+    /**
+     * Maximum number of retry attempts for a failed [com.i2hammad.admanagekit.admob.BannerAdView]
+     * load, when banners should retry less (or more) than full-screen ads. A banner no-fill rarely
+     * fills seconds later, and every retry counts as another unmatched request in AdMob.
+     * 0 turns banner retries off. Ignored while [autoRetryFailedAds] is off.
+     * Default: null (use [maxRetryAttempts])
+     * @since 4.4.17
+     */
+    var bannerMaxRetryAttempts: Int? = null
+
     /**
      * Number of consecutive failures before circuit breaker trips.
      * Default: 5
@@ -546,6 +556,7 @@ object AdManageKitConfig {
         enableCrossAdUnitFallback = false
         autoRetryFailedAds = false
         maxRetryAttempts = 3
+        bannerMaxRetryAttempts = null
         circuitBreakerThreshold = 5
         circuitBreakerResetTimeout = 300.seconds
         enableSmartPreloading = false
@@ -605,6 +616,13 @@ object AdManageKitConfig {
             isValid = false
         }
         
+        if ((bannerMaxRetryAttempts ?: 0) !in 0..10) {
+            if (debugMode) {
+                android.util.Log.w("AdManageKitConfig", "bannerMaxRetryAttempts should be between 0-10, current: $bannerMaxRetryAttempts")
+            }
+            isValid = false
+        }
+
         if (maxCachedAdsPerUnit < 1 || maxCachedAdsPerUnit > 10) {
             if (debugMode) {
                 android.util.Log.w("AdManageKitConfig", "maxCachedAdsPerUnit should be between 1-10, current: $maxCachedAdsPerUnit")

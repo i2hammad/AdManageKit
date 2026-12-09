@@ -102,7 +102,12 @@ class BannerAdView @JvmOverloads constructor(
 
     // Performance tracking
     private var loadStartTime: Long = 0
-    private val maxRetryAttempts get() = AdManageKitConfig.maxRetryAttempts
+    private val maxRetryAttempts
+        get() = AdManageKitConfig.bannerMaxRetryAttempts ?: AdManageKitConfig.maxRetryAttempts
+
+    // A failed load waiting to be retried; cancelled by cleanup() and replaced by any newer load
+    private val retryHandler = Handler(Looper.getMainLooper())
+    private var pendingRetry: Runnable? = null
 
     // Inline adaptive (BannerAdSize.INLINE_ADAPTIVE) configuration and state
     private var inlineMaxHeightDp: Int = DEFAULT_INLINE_MAX_HEIGHT_DP
@@ -456,6 +461,8 @@ class BannerAdView @JvmOverloads constructor(
         placement: CollapsibleBannerPlacement = CollapsibleBannerPlacement.BOTTOM,
         callback: AdLoadCallback? = null
     ) {
+        cancelPendingRetry()
+
         // Inline banners are sized to this view's own width, so wait until it is laid out
         if (deferInlineLoadUntilLaidOut { loadBannerInternal(adUnitId, collapsible, placement, callback) }) return
 
@@ -803,10 +810,13 @@ class BannerAdView @JvmOverloads constructor(
                     2000L // Default 2 second delay
                 }
                 
-                Handler(Looper.getMainLooper()).postDelayed({
+                cancelPendingRetry()
+                val retry = Runnable {
                     AdDebugUtils.logEvent(adUnitId, "RetryAttempt", "Retrying ad load (attempt $attempt) after ${retryDelay}ms", true)
                     loadBannerInternal(adUnitId, false, CollapsibleBannerPlacement.BOTTOM, callback) // Retry without collapsible
-                }, retryDelay)
+                }
+                pendingRetry = retry
+                retryHandler.postDelayed(retry, retryDelay)
             } else {
                 // Max retries reached or retry disabled - hide the entire banner view
                 AdDebugUtils.logEvent(adUnitId, "MaxRetriesReached", "Max retries reached for $adUnitId", false)
@@ -1177,9 +1187,15 @@ class BannerAdView @JvmOverloads constructor(
     
     // =================== LIFECYCLE METHODS ===================
     
+    private fun cancelPendingRetry() {
+        pendingRetry?.let { retryHandler.removeCallbacks(it) }
+        pendingRetry = null
+    }
+
     private fun cleanup() {
         try {
             stopAutoRefresh()
+            cancelPendingRetry()
             pendingInitWait?.cancel()
             pendingInitWait = null
             lateInitReload.cancel()
