@@ -5,6 +5,21 @@ All notable changes to AdManageKit will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.4.17] - 2026-12-09
+
+### Fixed
+- **Endless retries of ads that never fill.** With `autoRetryFailedAds` on, a retried interstitial or rewarded load reset its own attempt count, so `maxRetryAttempts` was never reached and a unit with no fill was requested about once a second for as long as the process lived. App open loads through the waterfall did the same. This inflates ad requests and lowers the AdMob match rate. Each load the app asks for now gets at most `maxRetryAttempts` retries.
+- **No retries after one exhausted waterfall load.** Interstitial and rewarded waterfalls never reset the count, so once a load had used its retries, later loads got none until an ad filled. Every new load now starts a new count.
+- A pending banner retry is cancelled when the banner is destroyed or loads again.
+
+### Added
+- `AdManageKitConfig.bannerMaxRetryAttempts`: retries for `BannerAdView`, when banners should retry less than full-screen ads. `0` turns banner retries off; the default `null` uses `maxRetryAttempts`.
+
+### Notes
+- `autoRetryFailedAds` is off by default; apps that never turned it on were not affected. Apps that did should update.
+- New tests: `LoadRetryLimitTest` (seven of its eight tests fail on 4.4.16) and `BannerAdViewRetryTest`.
+- Verified: `assembleDebug` for all modules and the sample app, and all 226 unit tests. Not tested on a device.
+
 ## [4.4.16] - 2026-11-25
 
 ### Added

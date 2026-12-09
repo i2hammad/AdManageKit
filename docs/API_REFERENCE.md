@@ -29,6 +29,7 @@ object AdManageKitConfig {
     // Reliability Features (v2.5.0: Circuit breaker removed)
     var autoRetryFailedAds: Boolean
     var maxRetryAttempts: Int
+    var bannerMaxRetryAttempts: Int?  // null = maxRetryAttempts (v4.4.17+)
     var baseRetryDelay: Duration
 
     // Advanced Features

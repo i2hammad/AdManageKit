@@ -1,4 +1,4 @@
-# Configuration - AdManageKit v4.4.16
+# Configuration - AdManageKit v4.4.17
 
 ## Overview
 
@@ -58,8 +58,9 @@ AdManageKitConfig.apply {
 
 | Setting | Description | Default |
 |---------|-------------|---------|
-| `autoRetryFailedAds` | Enable auto retry | true |
+| `autoRetryFailedAds` | Enable auto retry | false |
 | `maxRetryAttempts` | Max retry attempts | 3 |
+| `bannerMaxRetryAttempts` | Max retry attempts for `BannerAdView`; 0 turns banner retries off (v4.4.17+) | null (uses `maxRetryAttempts`) |
 | `circuitBreakerThreshold` | Failures before circuit trips | 5 |
 | `circuitBreakerResetTimeout` | Circuit reset timeout | 5 minutes |
 

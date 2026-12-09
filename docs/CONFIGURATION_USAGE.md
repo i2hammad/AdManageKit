@@ -63,6 +63,7 @@ AdManageKitConfig.apply {
 
 ### Banner Ads
 - `autoRetryFailedAds` and `maxRetryAttempts` control retry behavior
+- `bannerMaxRetryAttempts` overrides `maxRetryAttempts` for banners; 0 turns banner retries off (v4.4.17+)
 - `enableExponentialBackoff` affects retry delays
 - `defaultBannerRefreshInterval` sets auto-refresh interval
 - `enableCollapsibleBannersByDefault` enables collapsible banners globally
