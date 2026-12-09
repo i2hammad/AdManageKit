@@ -37,7 +37,7 @@ import com.i2hammad.admanagekit.core.ad.InterstitialAdProvider
 import com.i2hammad.admanagekit.config.AdLoadingStrategy
 import com.i2hammad.admanagekit.config.AdManageKitConfig
 import com.i2hammad.admanagekit.utils.AdDebugUtils
-import com.i2hammad.admanagekit.utils.AdRetryManager
+import com.i2hammad.admanagekit.utils.LoadRetrier
 import com.i2hammad.admanagekit.waterfall.InterstitialWaterfall
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -89,7 +89,7 @@ class AdManager() {
     private lateinit var firebaseAnalytics: FirebaseAnalytics
 
     // Retry state
-    private val retryAttempts = mutableMapOf<String, Int>()
+    private val retrier = LoadRetrier()
 
     // Call counters per ad unit (for everyNthTime feature)
     private val callCounters = mutableMapOf<String, Int>()
@@ -342,9 +342,7 @@ class AdManager() {
         initializeFirebase(context)
         val adRequest = AdRequest.Builder(adUnitId).build()
 
-        // Cancel any pending retry since we're manually loading
-        AdRetryManager.getInstance().cancelRetry(adUnitId)
-        retryAttempts.remove(adUnitId)
+        retrier.onLoadStarted(adUnitId, isRetry = false)
 
         // Mark this unit as loading
         loadingAdUnits.add(adUnitId)
@@ -384,24 +382,14 @@ class AdManager() {
                 AdDebugUtils.logEvent(adUnitId, "onFailedToLoad", "Interstitial failed for splash: ${loadAdError.message}", false)
 
                 // Attempt automatic retry if enabled
-                if (AdManageKitConfig.autoRetryFailedAds && shouldAttemptRetry(adUnitId)) {
-                    val currentAttempt = retryAttempts[adUnitId] ?: 0
-                    retryAttempts[adUnitId] = currentAttempt + 1
-
-                    // Use application context so the retry closure doesn't retain an Activity
-                    val appContext = context.applicationContext
-                    AdRetryManager.getInstance().scheduleRetry(
-                        adUnitId = adUnitId,
-                        attempt = currentAttempt,
-                        maxAttempts = AdManageKitConfig.maxRetryAttempts
-                    ) {
-                        // Retry purely to warm the cache for the next show.
-                        // Do NOT reuse the splash callback - it fires exactly once below.
-                        loadInterstitialAd(appContext, adUnitId)
-                    }
-                } else {
-                    mInterstitialAd = null
+                // Use application context so the retry closure doesn't retain an Activity
+                val appContext = context.applicationContext
+                val retrying = retrier.onLoadFailed(adUnitId) {
+                    // Retry purely to warm the cache for the next show.
+                    // Do NOT reuse the splash callback - it fires exactly once below.
+                    loadIntoPool(appContext, adUnitId, isRetry = true)
                 }
+                if (!retrying) mInterstitialAd = null
 
                 // Log Firebase event for ad failed to load
                 val params = Bundle().apply {
@@ -437,7 +425,11 @@ class AdManager() {
     }
 
     fun loadInterstitialAd(context: Context, adUnitId: String) {
-        if (useWaterfall) { loadViaWaterfall(context, adUnitId); return }
+        loadIntoPool(context, adUnitId, isRetry = false)
+    }
+
+    private fun loadIntoPool(context: Context, adUnitId: String, isRetry: Boolean) {
+        if (useWaterfall) { loadViaWaterfall(context, adUnitId, isRetry); return }
 
         // Skip loading for premium users - no need to request ads
         val purchaseProvider = BillingConfig.getPurchaseProvider()
@@ -477,16 +469,14 @@ class AdManager() {
                 onTimeout = {
                     AdDebugUtils.logEvent(adUnitId, "onTimeout", MobileAdsGate.TIMEOUT_MESSAGE, false)
                 },
-            ) { loadInterstitialAd(context, adUnitId) }
+            ) { loadIntoPool(context, adUnitId, isRetry) }
             return
         }
 
         initializeFirebase(context)
         val adRequest = AdRequest.Builder(adUnitId).build()
 
-        // Cancel any pending retry since we're manually loading
-        AdRetryManager.getInstance().cancelRetry(adUnitId)
-        retryAttempts.remove(adUnitId)
+        retrier.onLoadStarted(adUnitId, isRetry)
 
         // Mark this unit as loading
         loadingAdUnits.add(adUnitId)
@@ -514,7 +504,7 @@ class AdManager() {
                 logAdFill(adUnitId, "interstitial")
 
                 // Reset retry attempts on success
-                retryAttempts.remove(adUnitId)
+                retrier.onLoaded(adUnitId)
             }
 
             override fun onAdFailedToLoad(loadAdError: LoadAdError) {
@@ -525,20 +515,10 @@ class AdManager() {
                 AdDebugUtils.logEvent(adUnitId, "onFailedToLoad", "Interstitial failed: ${loadAdError.message}", false)
 
                 // Attempt automatic retry if enabled
-                if (AdManageKitConfig.autoRetryFailedAds && shouldAttemptRetry(adUnitId)) {
-                    val currentAttempt = retryAttempts[adUnitId] ?: 0
-                    retryAttempts[adUnitId] = currentAttempt + 1
-
-                    // Use application context so the retry closure doesn't retain an Activity
-                    val appContext = context.applicationContext
-                    AdRetryManager.getInstance().scheduleRetry(
-                        adUnitId = adUnitId,
-                        attempt = currentAttempt,
-                        maxAttempts = AdManageKitConfig.maxRetryAttempts
-                    ) {
-                        // Retry loading the ad
-                        loadInterstitialAd(appContext, adUnitId)
-                    }
+                // Use application context so the retry closure doesn't retain an Activity
+                val appContext = context.applicationContext
+                retrier.onLoadFailed(adUnitId) {
+                    loadIntoPool(appContext, adUnitId, isRetry = true)
                 }
 
                 // Log Firebase event for ad failed to load
@@ -638,9 +618,7 @@ class AdManager() {
         initializeFirebase(context)
         val adRequest = AdRequest.Builder(adUnitId).build()
 
-        // Cancel any pending retry since we're manually loading
-        AdRetryManager.getInstance().cancelRetry(adUnitId)
-        retryAttempts.remove(adUnitId)
+        retrier.onLoadStarted(adUnitId, isRetry = false)
 
         isAdLoading = true
         InterstitialAd.load(adRequest, object : AdLoadCallback<InterstitialAd> {
@@ -662,24 +640,14 @@ class AdManager() {
                 AdDebugUtils.logEvent(adUnitId, "onFailedToLoad", "Interstitial failed with callback: ${loadAdError.message}", false)
 
                 // Attempt automatic retry if enabled
-                if (AdManageKitConfig.autoRetryFailedAds && shouldAttemptRetry(adUnitId)) {
-                    val currentAttempt = retryAttempts[adUnitId] ?: 0
-                    retryAttempts[adUnitId] = currentAttempt + 1
-
-                    // Use application context so the retry closure doesn't retain an Activity
-                    val appContext = context.applicationContext
-                    AdRetryManager.getInstance().scheduleRetry(
-                        adUnitId = adUnitId,
-                        attempt = currentAttempt,
-                        maxAttempts = AdManageKitConfig.maxRetryAttempts
-                    ) {
-                        // Retry purely to warm the cache.
-                        // Do NOT reuse the caller's callback - it is notified exactly once below.
-                        loadInterstitialAd(appContext, adUnitId)
-                    }
-                } else {
-                    mInterstitialAd = null
+                // Use application context so the retry closure doesn't retain an Activity
+                val appContext = context.applicationContext
+                val retrying = retrier.onLoadFailed(adUnitId) {
+                    // Retry purely to warm the cache.
+                    // Do NOT reuse the caller's callback - it is notified exactly once below.
+                    loadIntoPool(appContext, adUnitId, isRetry = true)
                 }
+                if (!retrying) mInterstitialAd = null
 
                 // Log Firebase event for ad failed to load
                 val params = Bundle().apply {
@@ -1371,7 +1339,7 @@ class AdManager() {
 
                 // CRITICAL: Reload the SPECIFIC unit that was shown
                 if (reloadAd) {
-                    retryAttempts.remove(shownAdUnitId)
+                    retrier.onLoaded(shownAdUnitId)
                     Log.d("AdManager", "Auto-reloading ad unit: $shownAdUnitId")
                     loadInterstitialAd(activity, shownAdUnitId)
                 }
@@ -1401,7 +1369,7 @@ class AdManager() {
 
                 // Still try to reload on show failure
                 if (reloadAd) {
-                    retryAttempts.remove(shownAdUnitId)
+                    retrier.onLoaded(shownAdUnitId)
                     loadInterstitialAd(activity, shownAdUnitId)
                 }
             }
@@ -1444,15 +1412,6 @@ class AdManager() {
     }
     
     /**
-     * Check if retry should be attempted for the given ad unit
-     */
-    private fun shouldAttemptRetry(adUnitId: String): Boolean {
-        val currentAttempts = retryAttempts[adUnitId] ?: 0
-        return currentAttempts < AdManageKitConfig.maxRetryAttempts &&
-               !AdRetryManager.getInstance().hasActiveRetry(adUnitId)
-    }
-
-    /**
      * Proactively preload an interstitial ad to improve show rate.
      * Call this during natural pauses in your app (after user actions, screen loads, etc.)
      *
@@ -1475,7 +1434,7 @@ class AdManager() {
     fun resetAdThrottling() {
         lastAdShowTime = 0
         adDisplayCount = 0
-        retryAttempts.clear()
+        retrier.reset()
         if (AdManageKitConfig.debugMode) {
             AdDebugUtils.logEvent("", "resetThrottling", "Ad throttling reset", true)
         }
@@ -1661,7 +1620,7 @@ class AdManager() {
         )
     }
 
-    private fun loadViaWaterfall(context: Context, adUnitId: String) {
+    private fun loadViaWaterfall(context: Context, adUnitId: String, isRetry: Boolean) {
         val purchaseProvider = BillingConfig.getPurchaseProvider()
         if (purchaseProvider.isPurchased()) return
         if (isWaterfallLoading) return
@@ -1671,6 +1630,7 @@ class AdManager() {
         initializeFirebase(context)
         isWaterfallLoading = true
         isAdLoading = true
+        retrier.onLoadStarted(adUnitId, isRetry)
         logAdRequest(adUnitId, "interstitial")
 
         val waterfall = createWaterfall(adUnitId)
@@ -1680,7 +1640,7 @@ class AdManager() {
             override fun onAdLoaded() {
                 isWaterfallLoading = false
                 isAdLoading = false
-                retryAttempts.remove(adUnitId)
+                retrier.onLoaded(adUnitId)
                 AdDebugUtils.logEvent(adUnitId, "onAdLoaded", "Interstitial waterfall ad loaded", true)
                 logAdFill(adUnitId, "interstitial")
             }
@@ -1700,17 +1660,7 @@ class AdManager() {
                 }
                 firebaseAnalytics.logEvent("ad_failed_to_load", params)
 
-                if (AdManageKitConfig.autoRetryFailedAds && shouldAttemptRetry(adUnitId)) {
-                    val currentAttempt = retryAttempts[adUnitId] ?: 0
-                    retryAttempts[adUnitId] = currentAttempt + 1
-                    AdRetryManager.getInstance().scheduleRetry(
-                        adUnitId = adUnitId,
-                        attempt = currentAttempt,
-                        maxAttempts = AdManageKitConfig.maxRetryAttempts
-                    ) {
-                        loadViaWaterfall(context, adUnitId)
-                    }
-                }
+                retrier.onLoadFailed(adUnitId) { loadViaWaterfall(context, adUnitId, isRetry = true) }
             }
         })
     }
@@ -1804,7 +1754,7 @@ class AdManager() {
                 }
                 firebaseAnalytics.logEvent("ad_dismissed", params)
                 if (reloadAd) {
-                    adUnitId?.let { loadViaWaterfall(activity, it) }
+                    adUnitId?.let { loadViaWaterfall(activity, it, isRetry = false) }
                 }
             }
 
@@ -1818,7 +1768,7 @@ class AdManager() {
                 }
                 firebaseAnalytics.logEvent("ad_failed_to_show", params)
                 if (reloadAd) {
-                    adUnitId?.let { loadViaWaterfall(activity, it) }
+                    adUnitId?.let { loadViaWaterfall(activity, it, isRetry = false) }
                 }
             }
 

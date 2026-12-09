@@ -23,7 +23,7 @@ import com.i2hammad.admanagekit.core.ad.AdProviderConfig
 import com.i2hammad.admanagekit.core.ad.AdUnitMapping
 import com.i2hammad.admanagekit.core.ad.RewardedAdProvider
 import com.i2hammad.admanagekit.utils.AdDebugUtils
-import com.i2hammad.admanagekit.utils.AdRetryManager
+import com.i2hammad.admanagekit.utils.LoadRetrier
 import com.i2hammad.admanagekit.waterfall.RewardedWaterfall
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -68,7 +68,7 @@ object RewardedAdManager {
     private var firebaseAnalytics: FirebaseAnalytics? = null
 
     // Retry tracking
-    private var retryAttempts: Int = 0
+    private val retrier = LoadRetrier()
 
     // Callbacks attached to an in-flight load; drained when that load completes
     private val pendingLoadCallbacks = mutableListOf<OnRewardedAdLoadCallback>()
@@ -243,12 +243,16 @@ object RewardedAdManager {
      * @param context The context
      */
     fun loadRewardedAd(context: Context) {
+        loadRewardedAd(context, isRetry = false)
+    }
+
+    private fun loadRewardedAd(context: Context, isRetry: Boolean) {
         if (adUnitId.isEmpty()) {
             Log.w(TAG, "Ad unit ID not set. Call initialize() first.")
             return
         }
 
-        if (useWaterfall) { loadViaWaterfall(context); return }
+        if (useWaterfall) { loadViaWaterfall(context, isRetry); return }
 
         // Guard: Skip loading for premium users
         val purchaseProvider = BillingConfig.getPurchaseProvider()
@@ -277,7 +281,7 @@ object RewardedAdManager {
         if (!MobileAdsGate.isReady()) {
             MobileAdsGate.runWhenReady(
                 onTimeout = { AdDebugUtils.logEvent(adUnitId, "onTimeout", MobileAdsGate.TIMEOUT_MESSAGE, false) },
-            ) { loadRewardedAd(context) }
+            ) { loadRewardedAd(context, isRetry) }
             return
         }
 
@@ -285,9 +289,7 @@ object RewardedAdManager {
         val token = beginLoad()
         initializeFirebase(context)
 
-        // Cancel any pending retry since we're manually loading
-        AdRetryManager.getInstance().cancelRetry(adUnitId)
-        retryAttempts = 0
+        retrier.onLoadStarted(adUnitId, isRetry)
 
         // Log ad request for analytics
         logAdRequest()
@@ -325,21 +327,12 @@ object RewardedAdManager {
                 notifyPendingLoadFailure(adError)
 
                 // Attempt automatic retry if enabled
-                if (AdManageKitConfig.autoRetryFailedAds && shouldAttemptRetry()) {
-                    retryAttempts++
-                    // Use the application context: the retry closure is parked on the main
-                    // Handler for up to maxRetryDelay and re-arms across attempts, so
-                    // capturing the Activity passed to showAd()/loadRewardedAd() would keep
-                    // it alive off this process-lifetime singleton.
-                    val appContext = context.applicationContext
-                    AdRetryManager.getInstance().scheduleRetry(
-                        adUnitId = adUnitId,
-                        attempt = retryAttempts - 1,
-                        maxAttempts = AdManageKitConfig.maxRetryAttempts
-                    ) {
-                        loadRewardedAd(appContext)
-                    }
-                }
+                // Use the application context: the retry closure is parked on the main
+                // Handler for up to maxRetryDelay and re-arms across attempts, so
+                // capturing the Activity passed to showAd()/loadRewardedAd() would keep
+                // it alive off this process-lifetime singleton.
+                val appContext = context.applicationContext
+                retrier.onLoadFailed(adUnitId) { loadRewardedAd(appContext, isRetry = true) }
             }
 
             override fun onAdLoaded(ad: RewardedAd) = runOnMain {
@@ -351,7 +344,7 @@ object RewardedAdManager {
                 }
                 isLoading = false
                 rewardedAd = ad
-                retryAttempts = 0 // Reset retry count on success
+                retrier.onLoaded(adUnitId)
                 Log.d(TAG, "Ad was loaded.")
                 AdDebugUtils.logEvent(adUnitId, "onAdLoaded", "Rewarded ad loaded successfully", true)
 
@@ -454,7 +447,7 @@ object RewardedAdManager {
                 }
                 isLoading = false
                 rewardedAd = ad
-                retryAttempts = 0
+                retrier.onLoaded(adUnitId)
                 Log.d(TAG, "Ad was loaded.")
                 AdDebugUtils.logEvent(adUnitId, "onAdLoaded", "Rewarded ad loaded with callback", true)
                 logAdFill()
@@ -603,7 +596,7 @@ object RewardedAdManager {
                 }
                 isLoading = false
                 rewardedAd = ad
-                retryAttempts = 0
+                retrier.onLoaded(adUnitId)
 
                 // Notify callbacks that attached to this in-flight load
                 notifyPendingLoadSuccess()
@@ -855,7 +848,7 @@ object RewardedAdManager {
             "show_rate_percent" to showRate,
             "is_loaded" to (rewardedAd != null),
             "is_loading" to isLoading,
-            "retry_attempts" to retryAttempts
+            "retry_attempts" to retrier.attemptsFor(adUnitId)
         )
     }
 
@@ -882,7 +875,7 @@ object RewardedAdManager {
         )
     }
 
-    private fun loadViaWaterfall(context: Context) {
+    private fun loadViaWaterfall(context: Context, isRetry: Boolean = false) {
         val purchaseProvider = BillingConfig.getPurchaseProvider()
         if (purchaseProvider.isPurchased()) {
             AdDebugUtils.logEvent(adUnitId, "skipLoad", "Skipping waterfall load - user is premium", true)
@@ -894,6 +887,7 @@ object RewardedAdManager {
         isLoading = true
         val token = beginLoad()
         initializeFirebase(context)
+        retrier.onLoadStarted(adUnitId, isRetry)
         logAdRequest()
 
         val waterfall = createWaterfall()
@@ -906,7 +900,7 @@ object RewardedAdManager {
                     return
                 }
                 isLoading = false
-                retryAttempts = 0
+                retrier.onLoaded(adUnitId)
                 AdDebugUtils.logEvent(adUnitId, "onAdLoaded", "Rewarded waterfall ad loaded", true)
                 logAdFill()
                 notifyPendingLoadSuccess()
@@ -936,18 +930,9 @@ object RewardedAdManager {
                     LoadAdError(LoadAdError.ErrorCode.INTERNAL_ERROR, error.message, null)
                 )
 
-                if (AdManageKitConfig.autoRetryFailedAds && shouldAttemptRetry()) {
-                    retryAttempts++
-                    // Application context - see the AdMob load path for why
-                    val appContext = context.applicationContext
-                    AdRetryManager.getInstance().scheduleRetry(
-                        adUnitId = adUnitId,
-                        attempt = retryAttempts - 1,
-                        maxAttempts = AdManageKitConfig.maxRetryAttempts
-                    ) {
-                        loadViaWaterfall(appContext)
-                    }
-                }
+                // Application context - see the AdMob load path for why
+                val appContext = context.applicationContext
+                retrier.onLoadFailed(adUnitId) { loadViaWaterfall(appContext, isRetry = true) }
             }
         })
     }
@@ -985,7 +970,7 @@ object RewardedAdManager {
                     return
                 }
                 isLoading = false
-                retryAttempts = 0
+                retrier.onLoaded(adUnitId)
                 AdDebugUtils.logEvent(adUnitId, "onAdLoaded", "Rewarded waterfall ad loaded with callback", true)
                 logAdFill()
                 callback.onAdLoaded()
@@ -1050,7 +1035,7 @@ object RewardedAdManager {
                     return
                 }
                 isLoading = false
-                retryAttempts = 0
+                retrier.onLoaded(adUnitId)
                 notifyPendingLoadSuccess()
                 callbackCalled = true
                 logAdFill()
@@ -1202,11 +1187,6 @@ object RewardedAdManager {
             copy
         }
         callbacks.forEach { it.onAdFailedToLoad(error) }
-    }
-
-    private fun shouldAttemptRetry(): Boolean {
-        return retryAttempts < AdManageKitConfig.maxRetryAttempts &&
-                !AdRetryManager.getInstance().hasActiveRetry(adUnitId)
     }
 
     private fun logAdRequest() {

@@ -42,6 +42,7 @@ import com.i2hammad.admanagekit.config.AdManageKitConfig
 import com.i2hammad.admanagekit.config.AdLoadingStrategy
 import com.i2hammad.admanagekit.utils.AdDebugUtils
 import com.i2hammad.admanagekit.utils.AdRetryManager
+import com.i2hammad.admanagekit.utils.LoadRetrier
 import com.i2hammad.admanagekit.waterfall.AppOpenWaterfall
 import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
@@ -95,6 +96,7 @@ class AppOpenManager(private val myApplication: Application, private var adUnitI
 
     // Waterfall support
     private var appOpenWaterfall: AppOpenWaterfall? = null
+    private val waterfallRetrier = LoadRetrier()
     private val useWaterfall: Boolean
         get() = AdProviderConfig.getAppOpenChain().isNotEmpty()
 
@@ -1172,11 +1174,12 @@ class AppOpenManager(private val myApplication: Application, private var adUnitI
         )
     }
 
-    private fun fetchViaWaterfall() {
+    private fun fetchViaWaterfall(isRetry: Boolean = false) {
         val purchaseProvider = BillingConfig.getPurchaseProvider()
         if (purchaseProvider.isPurchased()) return
         if (appOpenWaterfall?.isAdReady() == true) return
         if (!isLoading.compareAndSet(false, true)) return
+        waterfallRetrier.onLoadStarted(adUnitId, isRetry)
 
         val waterfall = createAppOpenWaterfall()
         appOpenWaterfall = waterfall
@@ -1185,6 +1188,7 @@ class AppOpenManager(private val myApplication: Application, private var adUnitI
             override fun onAdLoaded() {
                 isLoading.set(false)
                 adLoadTime = System.currentTimeMillis()
+                waterfallRetrier.onLoaded(adUnitId)
                 AdDebugUtils.logEvent(adUnitId, "onAdLoaded", "App open waterfall ad loaded", true)
 
                 // Notify any pending callback (e.g. splash fetchAd that arrived while this load was running)
@@ -1209,15 +1213,7 @@ class AppOpenManager(private val myApplication: Application, private var adUnitI
                 pending?.onFailedToLoad(LoadAdError(LoadAdError.ErrorCode.INTERNAL_ERROR, error.message, null))
 
                 // Attempt automatic retry if enabled
-                if (AdManageKitConfig.autoRetryFailedAds && !AdRetryManager.getInstance().hasActiveRetry(adUnitId)) {
-                    AdRetryManager.getInstance().scheduleRetry(
-                        adUnitId = adUnitId,
-                        attempt = 0,
-                        maxAttempts = AdManageKitConfig.maxRetryAttempts
-                    ) {
-                        fetchViaWaterfall()
-                    }
-                }
+                waterfallRetrier.onLoadFailed(adUnitId) { fetchViaWaterfall(isRetry = true) }
             }
         })
     }
