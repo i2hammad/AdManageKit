@@ -5,6 +5,20 @@ All notable changes to AdManageKit will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.4.18] - 2026-12-16
+
+### Changed
+- **Yandex Mobile Ads 8.6.0 → 8.8.0.** Picks up SDK fixes from 8.7.0–8.8.0. Repeated `BannerAdView.loadAd` with a different ad unit now loads that unit, and an empty unit ID fails through `onAdFailedToLoad`. App open, interstitial and rewarded mediation show failures are reported to the app, and the ad is released. The WebView of a native media asset is destroyed with the ad. R8 can now obfuscate and optimize more of the SDK's internals. No AdManageKit API or source change was needed.
+
+### Breaking (build setup)
+- **Yandex SDK 8.7.0+ is no longer on Maven Central.** It is published only to `https://ads.maven.yandex.net/`. Apps using `ad-manage-kit-yandex` must add that repository, with a `content { includeGroup 'com.yandex.android'; includeGroupAndSubgroups 'com.yandex.ads' }` filter, to `dependencyResolutionManagement`. See the README or the Yandex integration guide. The build otherwise fails with `Could not find com.yandex.android:mobileads:8.8.0`.
+
+### Notes
+- 8.8.0 still pulls AppMetrica `[8.5.1, 9.0.0)` and Kotlin stdlib 2.0.21, and the SDK requires minSdk 21 and compileSdk 35+. All are within the library's existing requirements (minSdk 24, compileSdk 37).
+- The new optional `mobileads-offerwall` artifact (8.8.0) is not added.
+
+## [4.4.16] - 2026-11-25
+
 ## [4.4.17] - 2026-12-09
 
 ### Fixed

@@ -6,19 +6,65 @@ The `admanagekit-yandex` module provides Yandex Ads SDK providers for the multi-
 
 ## Installation
 
-### 1. Add Dependency
+### 1. Add the Yandex Repository
+
+Yandex Mobile Ads SDK 8.7.0+ is published only to Yandex's own Maven repository, not Maven Central. Add it next to JitPack in `settings.gradle`:
+
+```groovy
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+        maven { url 'https://jitpack.io' }
+        maven {
+            url 'https://ads.maven.yandex.net/'
+            content {
+                includeGroup 'com.yandex.android'
+                includeGroupAndSubgroups 'com.yandex.ads'
+            }
+        }
+    }
+}
+```
+
+**Older projects** that declare repositories in the project-level `build.gradle` (no `dependencyResolutionManagement` in `settings.gradle`) add it to `allprojects` instead:
+
+```groovy
+// Project-level build.gradle
+allprojects {
+    repositories {
+        google()
+        mavenCentral()
+        maven { url 'https://jitpack.io' }
+        maven {
+            url 'https://ads.maven.yandex.net/'
+            content {
+                includeGroup 'com.yandex.android'
+                includeGroupAndSubgroups 'com.yandex.ads'
+            }
+        }
+    }
+}
+```
+
+Use one place or the other, not both. With `RepositoriesMode.FAIL_ON_PROJECT_REPOS` in `settings.gradle`, an `allprojects { repositories { … } }` block fails the build.
+
+Without the repository, Gradle fails with `Could not find com.yandex.android:mobileads:8.8.0`.
+
+### 2. Add Dependency
 
 ```groovy
 dependencies {
-    implementation "com.github.i2hammad.AdManageKit:ad-manage-kit:v4.4.17"
-    implementation "com.github.i2hammad.AdManageKit:ad-manage-kit-core:v4.4.17"
-    implementation "com.github.i2hammad.AdManageKit:ad-manage-kit-yandex:v4.4.17"
+    implementation "com.github.i2hammad.AdManageKit:ad-manage-kit:v4.4.18"
+    implementation "com.github.i2hammad.AdManageKit:ad-manage-kit-core:v4.4.18"
+    implementation "com.github.i2hammad.AdManageKit:ad-manage-kit-yandex:v4.4.18"
 }
 ```
 
 The Yandex Mobile Ads SDK (`com.yandex.android:mobileads`) is included transitively.
 
-### 2. Initialize
+### 3. Initialize
 
 In your `Application.onCreate()`:
 
@@ -60,7 +106,7 @@ class MyApp : Application() {
 }
 ```
 
-### 3. Done
+### 4. Done
 
 No other code changes needed. All existing ad loading calls will automatically fall through to Yandex when AdMob fails.
 
@@ -127,7 +173,7 @@ All Yandex providers automatically report paid events via the waterfall callback
 ## Yandex SDK Requirements
 
 - **Min SDK**: 24+ (the library minimum)
-- **Yandex SDK Version**: 8.6.0 as of AdManageKit 4.4.8 (included transitively)
+- **Yandex SDK Version**: 8.8.0 (included transitively; served from `https://ads.maven.yandex.net/`)
 - **Kotlin**: 2.3+
 - **Hardware acceleration**: Required for video ads
 

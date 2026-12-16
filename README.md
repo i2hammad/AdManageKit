@@ -6,7 +6,7 @@
 
 An Android library that takes the boilerplate out of **Google AdMob** ads, **Google Play Billing** and **UMP consent**, with optional multi-network waterfalls (Yandex) and Jetpack Compose support.
 
-**Latest version: `4.4.14`** · [Release notes](docs/release-notes/RELEASE_NOTES_v4.4.14.md) · [Changelog](CHANGELOG.md)
+**Latest version: `4.4.18`** · [Release notes](docs/release-notes/RELEASE_NOTES_v4.4.18.md) · [Changelog](CHANGELOG.md)
 
 > **Requires Kotlin 2.3+** in your app as of 4.4.8. ⚠️ **Avoid 4.4.3**: its billing regression makes purchases unusable.
 
@@ -79,8 +79,17 @@ Add JitPack to `settings.gradle`:
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
+        google()
         mavenCentral()
         maven { url 'https://jitpack.io' }
+        // Only if you use ad-manage-kit-yandex: Yandex Mobile Ads SDK 8.7.0+ is not on Maven Central
+        maven {
+            url 'https://ads.maven.yandex.net/'
+            content {
+                includeGroup 'com.yandex.android'
+                includeGroupAndSubgroups 'com.yandex.ads'
+            }
+        }
     }
 }
 ```
@@ -88,15 +97,15 @@ dependencyResolutionManagement {
 Add the modules you need to your app's `build.gradle`:
 
 ```groovy
-implementation 'com.github.i2hammad.AdManageKit:ad-manage-kit:v4.4.17'
-implementation 'com.github.i2hammad.AdManageKit:ad-manage-kit-billing:v4.4.17'
-implementation 'com.github.i2hammad.AdManageKit:ad-manage-kit-core:v4.4.17'
+implementation 'com.github.i2hammad.AdManageKit:ad-manage-kit:v4.4.18'
+implementation 'com.github.i2hammad.AdManageKit:ad-manage-kit-billing:v4.4.18'
+implementation 'com.github.i2hammad.AdManageKit:ad-manage-kit-core:v4.4.18'
 
 // Optional: Jetpack Compose support
-implementation 'com.github.i2hammad.AdManageKit:ad-manage-kit-compose:v4.4.17'
+implementation 'com.github.i2hammad.AdManageKit:ad-manage-kit-compose:v4.4.18'
 
 // Optional: Yandex Ads waterfall provider
-implementation 'com.github.i2hammad.AdManageKit:ad-manage-kit-yandex:v4.4.17'
+implementation 'com.github.i2hammad.AdManageKit:ad-manage-kit-yandex:v4.4.18'
 ```
 
 ## Quick Start

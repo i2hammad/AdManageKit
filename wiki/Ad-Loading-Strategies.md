@@ -1,4 +1,4 @@
-# Ad Loading Strategies - AdManageKit v4.4.17
+# Ad Loading Strategies - AdManageKit v4.4.18
 
 ## Overview
 
