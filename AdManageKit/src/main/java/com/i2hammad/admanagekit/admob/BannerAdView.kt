@@ -570,6 +570,40 @@ class BannerAdView @JvmOverloads constructor(
         }
     }
 
+    /**
+     * Before the first layout the anchored adaptive placeholder can only be sized from the
+     * window, but the ad is sized from this view's own width. In a padded slot the shimmer
+     * was therefore too tall until the load corrected it, and the content below jumped. The
+     * real width is known here, so the very first frame already has the ad's height.
+     */
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+            fitAnchoredShimmerTo(MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight)
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    private fun fitAnchoredShimmerTo(slotWidthPx: Int) {
+        if (slotWidthPx <= 0 || isInline || !currentBannerSize.isAdaptive) return
+        if (shimmerFrameLayout.visibility == View.GONE || shimmerFrameLayout.parent == null) return
+        try {
+            val ctx = activityRef?.get() ?: context
+            val height = getAdSize(ctx, slotWidthPx).getHeightInPixels(ctx)
+            val params = shimmerFrameLayout.layoutParams
+            if (height <= 0 || params.height == height) return
+            params.height = height
+            // Already inside a measure pass: flag the chain so it is re-measured now, rather
+            // than requesting another layout
+            var view: View? = shimmerFrameLayout
+            while (view != null && view !== this) {
+                view.forceLayout()
+                view = view.parent as? View
+            }
+        } catch (e: Exception) {
+            AdDebugUtils.logDebug("BannerAdView", "fitAnchoredShimmerTo skipped: ${e.message}")
+        }
+    }
+
     private fun adjustShimmerLayout() {
         try {
             val ctx = activityRef?.get() ?: context
@@ -931,7 +965,10 @@ class BannerAdView @JvmOverloads constructor(
         Gravity.CENTER_HORIZONTAL
     )
 
-    private fun getAdSize(context: Context = activityRef?.get() ?: this.context): AdSize {
+    private fun getAdSize(
+        context: Context = activityRef?.get() ?: this.context,
+        slotWidthPx: Int = layBannerAd.width
+    ): AdSize {
         // Fixed sizes (BANNER, MEDIUM_RECTANGLE, ...) don't depend on the window width
         currentBannerSize.toFixedAdMobAdSize()?.let { return it }
 
@@ -941,8 +978,8 @@ class BannerAdView @JvmOverloads constructor(
         // Prefer the laid-out container width; before layout (init / design preview)
         // fall back to the window/display width. A plain Context works here, so the
         // adaptive size resolves even without an Activity (no 50dp BANNER fallback).
-        val adWidthPixels = if (layBannerAd.width > 0) {
-            layBannerAd.width.toFloat()
+        val adWidthPixels = if (slotWidthPx > 0) {
+            slotWidthPx.toFloat()
         } else {
             val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && windowManager != null) {

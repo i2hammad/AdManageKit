@@ -70,6 +70,12 @@
             android:theme="@style/Theme.AdManageKit" />
 
         <activity
+            android:name=".BannerShimmerTestActivity"
+            android:exported="false"
+            android:label="Banner Shimmer Test"
+            android:theme="@style/Theme.AdManageKit" />
+
+        <activity
             android:name=".InlineBannerTestActivity"
             android:exported="false"
             android:label="Inline Adaptive Banner Test"

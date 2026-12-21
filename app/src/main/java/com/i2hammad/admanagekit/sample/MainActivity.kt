@@ -81,6 +81,11 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, InlineBannerTestActivity::class.java))
         }
 
+        // Setup button to compare each banner size's shimmer with the loaded ad
+        findViewById<Button>(R.id.btnOpenBannerShimmerTest).setOnClickListener {
+            startActivity(Intent(this, BannerShimmerTestActivity::class.java))
+        }
+
         loadAds()
 
 

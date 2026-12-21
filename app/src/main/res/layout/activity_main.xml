@@ -74,6 +74,16 @@
             style="@style/Widget.Material3.Button.TonalButton" />
 
         <Button
+            android:id="@+id/btnOpenBannerShimmerTest"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Test Banner Shimmers"
+            android:textSize="14sp"
+            android:textAllCaps="false"
+            style="@style/Widget.Material3.Button.TonalButton" />
+
+        <Button
             android:id="@+id/btnOpenInlineBannerTest"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
