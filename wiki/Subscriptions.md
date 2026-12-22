@@ -83,6 +83,10 @@ purchaseResult.subscriptionState     // SubscriptionState.ON_HOLD
 > payment was declined. If your app deliberately keeps serving these users, check
 > `isSuspended()` explicitly rather than relying on the old behavior.
 
+> **Behavior change in 4.5.0.** Play now includes on-hold subscriptions in its answers, so
+> `isPurchased()` and `isSubscribed()` are `false` for them and ads show again. Prompt the
+> user to fix the payment as below.
+
 ### Recovering declined payments
 
 Play can show the user an in-app flow to fix their payment method. Google
@@ -111,6 +115,30 @@ purchaseResult.pendingPurchaseToken
 
 The **current** plan remains the entitlement in force until the change completes,
 so show "plan change pending" rather than switching the UI to the new tier.
+
+## Cancel or Restore in the App (v4.5.0+)
+
+Show a button only for the actions Play allows for this subscription and device:
+
+```kotlin
+val actions = billing.getSubscriptionActions("premium_monthly")
+cancelButton.isVisible = SubscriptionManagementAction.CANCEL in actions
+restoreButton.isVisible = SubscriptionManagementAction.RESTORE in actions
+
+billing.manageSubscription(activity, "premium_monthly", SubscriptionManagementAction.CANCEL) {
+    refreshUi()   // state is already re-read
+}
+```
+
+When the set is empty, link to Play's page instead. Users must always be able to find a way
+to cancel:
+
+```kotlin
+billing.openSubscriptionCenter(activity, "premium_monthly")   // null shows all subscriptions
+```
+
+A cancelled subscription stays active until it expires. An expired one cannot be restored;
+start a new purchase.
 
 ## Checking Subscription Status
 
@@ -453,3 +481,4 @@ fun showSubscriptionDetails(subscription: PurchaseResult) {
         }
     }
 }
+```

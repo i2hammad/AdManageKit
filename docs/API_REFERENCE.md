@@ -29,7 +29,7 @@ object AdManageKitConfig {
     // Reliability Features (v2.5.0: Circuit breaker removed)
     var autoRetryFailedAds: Boolean
     var maxRetryAttempts: Int
-    var bannerMaxRetryAttempts: Int?  // null = maxRetryAttempts (v4.4.18+)
+    var bannerMaxRetryAttempts: Int?  // null = maxRetryAttempts (v4.4.17+)
     var baseRetryDelay: Duration
 
     // Advanced Features
@@ -530,12 +530,32 @@ class AppPurchase {
     fun isProductDetailsLoaded(productId: String): Boolean
     fun areAllProductDetailsLoaded(): Boolean
 
+    // Errors and pending purchases (v4.5.0+)
+    fun setBillingEventListener(listener: BillingEventListener?)
+    fun getPendingPurchases(): List<PurchaseResult>
+    fun hasPendingPurchase(productId: String): Boolean
+
+    // Several products in one purchase (v4.5.0+)
+    fun subscribeWithAddOns(activity: Activity, base: OfferInfo, addOns: List<OfferInfo>): String
+    fun purchaseTogether(activity: Activity, offers: List<OneTimeOfferInfo>): String
+
+    // Managing a subscription (v4.5.0+)
+    fun getSubscriptionActions(subscriptionId: String): Set<SubscriptionManagementAction>
+    fun manageSubscription(activity: Activity, subscriptionId: String,
+                           action: SubscriptionManagementAction,
+                           listener: ManageSubscriptionListener?): Boolean
+    fun openSubscriptionCenter(activity: Activity, subscriptionId: String?): Boolean
+
+    // Country and device support (v4.5.0+)
+    fun getBillingCountry(listener: BillingCountryListener)
+    fun isFeatureSupported(feature: String): Boolean  // BillingClient.FeatureType
+
     // State
     val isBillingInitialized: Boolean
     
     // Listeners
     fun setPurchaseListener(listener: PurchaseListener)
-    fun setBillingListener(listener: BillingListener, timeout: Long)
+    fun setBillingListener(listener: BillingListener, timeout: Int)
 }
 ```
 
@@ -593,6 +613,7 @@ data class OfferInfo(
     // Derived properties (v4.4.0+)
     val isBaseOffer: Boolean                  // No trial, no intro
     val hasPromotion: Boolean
+    val isPrepaid: Boolean                    // Paid once, does not renew (v4.5.0+)
     val isInstallmentPlan: Boolean
     val installmentCommitmentPayments: Int
     val installmentRenewalCommitmentPayments: Int
@@ -889,6 +910,43 @@ interface PurchaseListener {
     fun onProductPurchased(orderId: String, originalJson: String)
     fun displayErrorMessage(errorMessage: String)
     fun onUserCancelBilling()
+}
+```
+
+### BillingEventListener (v4.5.0+)
+
+Failures with Play's codes, and purchases waiting for payment. Every method is optional
+and runs on the main thread.
+
+```kotlin
+interface BillingEventListener {
+    fun onBillingError(error: BillingError)
+    fun onPurchasePending(purchase: PurchaseResult)   // Grant nothing yet
+}
+
+data class BillingError(
+    val operation: Operation,     // PURCHASE, ACKNOWLEDGE, CONSUME
+    val responseCode: Int,        // BillingClient.BillingResponseCode
+    val subResponseCode: Int,     // BillingClient.OnPurchasesUpdatedSubResponseCode
+    val debugMessage: String,     // For logs only
+    val productId: String?,
+) {
+    val isInsufficientFunds: Boolean
+    val isUserIneligible: Boolean
+    val isAlreadyOwned: Boolean
+    val isRetryable: Boolean
+}
+```
+
+### ManageSubscriptionListener, BillingCountryListener (v4.5.0+)
+
+```kotlin
+fun interface ManageSubscriptionListener {
+    fun onManageSubscriptionFinished(responseCode: Int)
+}
+
+fun interface BillingCountryListener {
+    fun onBillingCountry(countryCode: String?)        // null if Play is unavailable
 }
 ```
 

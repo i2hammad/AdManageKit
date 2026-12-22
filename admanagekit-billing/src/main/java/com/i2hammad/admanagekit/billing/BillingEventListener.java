@@ -9,7 +9,7 @@ import androidx.annotation.NonNull;
  * {@link PurchaseListener}, which keeps receiving everything it did before. Every method is
  * optional and runs on the main thread.
  *
- * @since 4.4.19
+ * @since 4.5.0
  */
 public interface BillingEventListener {
 

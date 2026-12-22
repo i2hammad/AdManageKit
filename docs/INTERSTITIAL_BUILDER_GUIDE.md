@@ -40,7 +40,13 @@ showInterstitialAd("ca-app-pub-xxxxx/yyyyy") {
 | `.respectInterval(Boolean)` | Respect time interval (default: true) | `.respectInterval(false)` |
 | `.timeout(Long)` | Set load timeout in milliseconds | `.timeout(5000)` |
 | `.timeoutSeconds(Int)` | Set load timeout in seconds | `.timeoutSeconds(5)` |
+| `.autoReload(Boolean)` | Load the next ad after this one closes | `.autoReload(false)` |
 | `.debug()` | Enable debug logging | `.debug()` |
+
+> **Since v4.5.0**, `.fallback()`, `.timeout()` and `.autoReload()` also apply when `show()` loads
+> an ad itself; before, they were ignored there. Fallback units are tried in order, and the
+> timeout covers all of them together. In waterfall mode the provider chain replaces the
+> fallback units.
 
 ### Loading Strategy Methods
 

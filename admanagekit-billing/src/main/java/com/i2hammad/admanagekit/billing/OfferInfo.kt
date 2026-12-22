@@ -97,7 +97,7 @@ data class OfferInfo(
      * `true` for a prepaid plan: paid once for a fixed time, without renewing. The user extends
      * it by buying the same product again.
      *
-     * @since 4.4.19
+     * @since 4.5.0
      */
     val isPrepaid: Boolean
         get() = basePhase?.recurrenceMode == ProductDetails.RecurrenceMode.NON_RECURRING

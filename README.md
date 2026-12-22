@@ -6,7 +6,7 @@
 
 An Android library that takes the boilerplate out of **Google AdMob** ads, **Google Play Billing** and **UMP consent**, with optional multi-network waterfalls (Yandex) and Jetpack Compose support.
 
-**Latest version: `4.4.18`** · [Release notes](docs/release-notes/RELEASE_NOTES_v4.4.18.md) · [Changelog](CHANGELOG.md)
+**Latest version: `4.5.0`** · [Release notes](docs/release-notes/RELEASE_NOTES_v4.5.0.md) · [Changelog](CHANGELOG.md)
 
 > **Requires Kotlin 2.3+** in your app as of 4.4.8. ⚠️ **Avoid 4.4.3**: its billing regression makes purchases unusable.
 
@@ -44,7 +44,7 @@ It's configured automatically when you work in this repo.
 | **Frequency control** | Time- and count-based interstitial gating, ad pools, splash `showOrWaitForAd()`, app open activity/screen exclusion |
 | **Reliability** | Retry with exponential backoff, main-thread callback delivery |
 | **Waterfall** | AdMob → Yandex (or any provider) fallback per ad type, with no changes to your ad calls |
-| **Billing** | Play Billing 9: subscriptions, one-time products, consumables, offers and paywalls, trial eligibility, account hold recovery |
+| **Billing** | Play Billing 9: subscriptions, one-time products, consumables, add-ons and bundles, offers and paywalls, pending purchases, typed errors, in-app cancel/restore, account hold recovery |
 | **Privacy** | UMP consent (GDPR/CCPA); ads hidden automatically for purchased users |
 | **Compose** | Composable wrappers for every ad format |
 | **Analytics** | Firebase `ad_impression`, `ad_paid_event` and `ad_failed_to_load` events for tROAS |
@@ -97,15 +97,15 @@ dependencyResolutionManagement {
 Add the modules you need to your app's `build.gradle`:
 
 ```groovy
-implementation 'com.github.i2hammad.AdManageKit:ad-manage-kit:v4.4.18'
-implementation 'com.github.i2hammad.AdManageKit:ad-manage-kit-billing:v4.4.18'
-implementation 'com.github.i2hammad.AdManageKit:ad-manage-kit-core:v4.4.18'
+implementation 'com.github.i2hammad.AdManageKit:ad-manage-kit:v4.5.0'
+implementation 'com.github.i2hammad.AdManageKit:ad-manage-kit-billing:v4.5.0'
+implementation 'com.github.i2hammad.AdManageKit:ad-manage-kit-core:v4.5.0'
 
 // Optional: Jetpack Compose support
-implementation 'com.github.i2hammad.AdManageKit:ad-manage-kit-compose:v4.4.18'
+implementation 'com.github.i2hammad.AdManageKit:ad-manage-kit-compose:v4.5.0'
 
 // Optional: Yandex Ads waterfall provider
-implementation 'com.github.i2hammad.AdManageKit:ad-manage-kit-yandex:v4.4.18'
+implementation 'com.github.i2hammad.AdManageKit:ad-manage-kit-yandex:v4.5.0'
 ```
 
 ## Quick Start
@@ -413,6 +413,22 @@ if (billing.hasSubscriptionOnHold()) {
 ```
 
 > `isSubscriptionActive()` returns `false` during account hold, as Google requires. Check `isSuspended()` if you deliberately keep serving those users.
+
+#### Errors, Pending Purchases & Cancelling
+
+```kotlin
+billing.setBillingEventListener(object : BillingEventListener {
+    override fun onBillingError(error: BillingError) {
+        if (error.isInsufficientFunds) showCheaperPlan() else if (error.isRetryable) showTryAgain()
+    }
+    override fun onPurchasePending(purchase: PurchaseResult) = showWaitingForPayment()  // grant nothing yet
+})
+
+// Cancel inside the app; opens Play's subscription page where that is not supported
+billing.manageSubscription(activity, "premium_monthly", SubscriptionManagementAction.CANCEL, null)
+```
+
+Add-ons, bundles and the billing country are covered in the [In-App Purchase Guide](docs/APP_PURCHASE_GUIDE.md#errors-bundles--subscription-management).
 
 **Empty paywall?** Register a `ProductDetailsListener` **before** `initBilling`. Its `unfetched` list names each product id Play declined and why: a misspelled id, an inactive product, or an account that can't see the release track.
 

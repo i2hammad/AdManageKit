@@ -56,9 +56,9 @@ Without the repository, Gradle fails with `Could not find com.yandex.android:mob
 
 ```groovy
 dependencies {
-    implementation "com.github.i2hammad.AdManageKit:ad-manage-kit:v4.4.18"
-    implementation "com.github.i2hammad.AdManageKit:ad-manage-kit-core:v4.4.18"
-    implementation "com.github.i2hammad.AdManageKit:ad-manage-kit-yandex:v4.4.18"
+    implementation "com.github.i2hammad.AdManageKit:ad-manage-kit:v4.5.0"
+    implementation "com.github.i2hammad.AdManageKit:ad-manage-kit-core:v4.5.0"
+    implementation "com.github.i2hammad.AdManageKit:ad-manage-kit-yandex:v4.5.0"
 }
 ```
 

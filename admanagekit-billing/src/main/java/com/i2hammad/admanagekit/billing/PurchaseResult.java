@@ -630,7 +630,7 @@ public class PurchaseResult {
      * offers nothing, for prepaid plans, and for one-time products.
      *
      * @see AppPurchase#manageSubscription
-     * @since 4.4.19
+     * @since 4.5.0
      */
     @NonNull
     public Set<SubscriptionManagementAction> getAvailableManagementActions() {

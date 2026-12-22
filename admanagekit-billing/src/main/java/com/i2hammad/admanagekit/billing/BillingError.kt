@@ -16,7 +16,7 @@ import com.android.billingclient.api.BillingResult
  * further reason.
  * @property debugMessage Play's message, for logs only. Never show it to users.
  * @property productId the product concerned, or null when it is not known.
- * @since 4.4.19
+ * @since 4.5.0
  */
 data class BillingError(
     val operation: Operation,

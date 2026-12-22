@@ -25,8 +25,8 @@
 ### 1. Add Dependencies
 
 ```groovy
-implementation 'com.github.i2hammad.AdManageKit:ad-manage-kit-billing:v4.4.18'
-implementation 'com.github.i2hammad.AdManageKit:ad-manage-kit-core:v4.4.18'
+implementation 'com.github.i2hammad.AdManageKit:ad-manage-kit-billing:v4.5.0'
+implementation 'com.github.i2hammad.AdManageKit:ad-manage-kit-core:v4.5.0'
 ```
 
 ### 2. Initialize in Application Class
@@ -829,8 +829,7 @@ Your server should call Google Play Developer API:
 GET https://androidpublisher.googleapis.com/androidpublisher/v3/applications/{packageName}/purchases/subscriptionsv2/tokens/{purchaseToken}
 ```
 
-Response includes `expiryTime`, `subscriptionState`, and more
-```
+Response includes `expiryTime`, `subscriptionState`, and more.
 
 ---
 
@@ -855,6 +854,9 @@ purchaseResult.subscriptionState         // SubscriptionState.ON_HOLD
 > on-hold subscription, and `getSubscriptionState()` returns `ON_HOLD` rather
 > than `ACTIVE`/`CANCELLED`. This matches Google's requirement. If your app
 > deliberately keeps serving on-hold users, check `isSuspended()` explicitly.
+
+> **Behavior change in 4.5.0:** Play now includes on-hold subscriptions in its answers, so
+> `isPurchased()` and `isSubscribed()` are `false` for them and ads show again.
 
 ### Recovering Declined Payments (v4.4.0+)
 
@@ -947,7 +949,7 @@ be applied inconsistently. Set the account id after sign-in and clear it (pass
 
 ## Errors, Bundles & Subscription Management
 
-### Errors With a Reason (v4.4.19+)
+### Errors With a Reason (v4.5.0+)
 
 `PurchaseListener.displayErrorMessage` only carries text. `BillingEventListener` adds
 Play's codes, so the app can react to the cause. Both listeners work side by side.
@@ -973,7 +975,7 @@ billing.pendingPurchases
 
 A user closing the purchase sheet is not an error; it stays in `onUserCancelBilling`.
 
-### Cancel or Restore a Subscription in the App (v4.4.19+)
+### Cancel or Restore a Subscription in the App (v4.5.0+)
 
 ```kotlin
 // Show a button only for what Play allows on this device and subscription
@@ -992,7 +994,7 @@ billing.openSubscriptionCenter(activity, "premium_monthly")
 Play shows its own confirmation. A cancelled subscription stays active until it expires.
 `onProductPurchased` is not called for these changes.
 
-### Several Products in One Purchase (v4.4.19+)
+### Several Products in One Purchase (v4.5.0+)
 
 ```kotlin
 // A subscription with add-ons
@@ -1011,7 +1013,7 @@ billing.purchaseTogether(activity, bundle)
 must renew with the same billing period as the base, prepaid plans cannot be combined, and
 Play does not offer add-ons in South Korea. Do not mix consumables with permanent products.
 
-### Country and Device Support (v4.4.19+)
+### Country and Device Support (v4.5.0+)
 
 ```kotlin
 billing.getBillingCountry { code -> if (code == "PK") showLocalOffer() }   // null if unavailable

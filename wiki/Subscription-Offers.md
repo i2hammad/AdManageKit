@@ -200,6 +200,25 @@ window, so it returns something the user can actually buy.
 
 ---
 
+## Add-ons and prepaid plans (v4.5.0+)
+
+Sell a base subscription and its extras as one purchase:
+
+```kotlin
+val base = billing.getBaseOffer("premium_monthly")
+val extra = billing.getBaseOffer("cloud_monthly")
+if (base != null && extra != null) {
+    billing.subscribeWithAddOns(activity, base, listOf(extra))
+}
+```
+
+All of them must renew with the same billing period, prepaid plans cannot be combined, and
+Play does not offer add-ons in South Korea. For one-time products use `purchaseTogether`.
+
+`offer.isPrepaid` marks a plan that is paid once and does not renew. Buying it again extends it.
+
+---
+
 ## Example: a three-plan paywall
 
 ```kotlin

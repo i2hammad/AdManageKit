@@ -7,8 +7,8 @@ AdManageKit provides a comprehensive billing integration module (`admanagekit-bi
 ### 1. Add Dependency
 
 ```groovy
-implementation 'com.github.i2hammad.AdManageKit:ad-manage-kit-billing:v4.4.18'
-implementation 'com.github.i2hammad.AdManageKit:ad-manage-kit-core:v4.4.18'
+implementation 'com.github.i2hammad.AdManageKit:ad-manage-kit-billing:v4.5.0'
+implementation 'com.github.i2hammad.AdManageKit:ad-manage-kit-core:v4.5.0'
 ```
 
 ### 2. Define Products
@@ -162,7 +162,7 @@ billing.setOfferPersonalized(true)
 Applied to every flow the library launches (`purchase`, `subscribe`,
 `updateSubscription`). Set after sign-in; pass `null` on sign-out.
 
-### 11. Errors With a Reason (v4.4.19+)
+### 11. Errors With a Reason (v4.5.0+)
 
 `PurchaseListener.displayErrorMessage` only carries text. `BillingEventListener` adds
 Play's codes, so the app can react to the cause. Both listeners work side by side.
@@ -188,7 +188,7 @@ billing.pendingPurchases
 
 A user closing the purchase sheet is not an error; it stays in `onUserCancelBilling`.
 
-### 12. Cancel or Restore a Subscription in the App (v4.4.19+)
+### 12. Cancel or Restore a Subscription in the App (v4.5.0+)
 
 ```kotlin
 // Show a button only for what Play allows on this device and subscription
@@ -207,7 +207,7 @@ billing.openSubscriptionCenter(activity, "premium_monthly")
 Play shows its own confirmation. A cancelled subscription stays active until it expires.
 `onProductPurchased` is not called for these changes.
 
-### 13. Several Products in One Purchase (v4.4.19+)
+### 13. Several Products in One Purchase (v4.5.0+)
 
 ```kotlin
 // A subscription with add-ons
@@ -226,7 +226,7 @@ billing.purchaseTogether(activity, bundle)
 must renew with the same billing period as the base, prepaid plans cannot be combined, and
 Play does not offer add-ons in South Korea. Do not mix consumables with permanent products.
 
-### 14. Country and Device Support (v4.4.19+)
+### 14. Country and Device Support (v4.5.0+)
 
 ```kotlin
 billing.getBillingCountry { code -> if (code == "PK") showLocalOffer() }   // null if unavailable

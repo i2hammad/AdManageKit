@@ -3,7 +3,7 @@ package com.i2hammad.admanagekit.billing
 /**
  * Receives the outcome of [AppPurchase.manageSubscription].
  *
- * @since 4.4.19
+ * @since 4.5.0
  */
 fun interface ManageSubscriptionListener {
     /**

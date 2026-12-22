@@ -492,7 +492,7 @@ public class AppPurchase {
      * Sets the listener for billing errors with their codes and for pending purchases.
      *
      * @param listener the listener, or null to remove it.
-     * @since 4.4.19
+     * @since 4.5.0
      */
     public void setBillingEventListener(@Nullable BillingEventListener listener) {
         this.billingEventListener = listener;
@@ -503,7 +503,7 @@ public class AppPurchase {
      * "waiting for payment" instead of offering the product again.
      *
      * @return a snapshot, never null.
-     * @since 4.4.19
+     * @since 4.5.0
      */
     @NonNull
     public List<PurchaseResult> getPendingPurchases() {
@@ -513,7 +513,7 @@ public class AppPurchase {
     /**
      * Whether a purchase of this product is waiting for payment.
      *
-     * @since 4.4.19
+     * @since 4.5.0
      */
     public boolean hasPendingPurchase(String productId) {
         for (PurchaseResult pending : pendingPurchases.values()) {
@@ -527,7 +527,7 @@ public class AppPurchase {
      * texts to show. Play's rules allow using it only for that, not for tracking.
      *
      * @param listener receives the country code, or null if Play is unavailable.
-     * @since 4.4.19
+     * @since 4.5.0
      */
     public void getBillingCountry(@NonNull BillingCountryListener listener) {
         if (!isClientReady()) {
@@ -548,7 +548,7 @@ public class AppPurchase {
      *
      * @param feature a {@link BillingClient.FeatureType}.
      * @return false also when billing is not connected.
-     * @since 4.4.19
+     * @since 4.5.0
      */
     public boolean isFeatureSupported(@NonNull String feature) {
         return isClientReady()
@@ -599,7 +599,7 @@ public class AppPurchase {
      * <p>Empty on Play Store versions and devices without support, and for prepaid plans. Offer
      * {@link #openSubscriptionCenter(Activity, String)} then.
      *
-     * @since 4.4.19
+     * @since 4.5.0
      */
     @NonNull
     public Set<SubscriptionManagementAction> getSubscriptionActions(String subscriptionId) {
@@ -622,7 +622,7 @@ public class AppPurchase {
      * @param action         one of {@link #getSubscriptionActions(String)}.
      * @param listener       optional outcome. Gets FEATURE_NOT_SUPPORTED on the fallback.
      * @return false when nothing was opened: the subscription is not owned or the activity is gone.
-     * @since 4.4.19
+     * @since 4.5.0
      */
     public boolean manageSubscription(Activity activity, String subscriptionId,
                                       @NonNull SubscriptionManagementAction action,
@@ -680,7 +680,7 @@ public class AppPurchase {
      * @param activity       the foreground activity.
      * @param subscriptionId the subscription to show, or null for the list of all of them.
      * @return false when it could not be opened.
-     * @since 4.4.19
+     * @since 4.5.0
      */
     public boolean openSubscriptionCenter(Activity activity, @Nullable String subscriptionId) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
@@ -1382,7 +1382,7 @@ public class AppPurchase {
      * @param base     the main subscription.
      * @param addOns   the subscriptions added to it.
      * @return a human-readable result string; {@code "Billing flow started"} on success.
-     * @since 4.4.19
+     * @since 4.5.0
      */
     public String subscribeWithAddOns(Activity activity, @NonNull OfferInfo base, @NonNull List<OfferInfo> addOns) {
         List<OfferInfo> offers = new ArrayList<>();
@@ -1416,7 +1416,7 @@ public class AppPurchase {
      * @param activity the launching activity.
      * @param offers   offers of different products, from {@link #getOneTimeOffers(String)}.
      * @return a human-readable result string; {@code "Billing flow started"} on success.
-     * @since 4.4.19
+     * @since 4.5.0
      */
     public String purchaseTogether(Activity activity, @NonNull List<OneTimeOfferInfo> offers) {
         List<String> productIds = new ArrayList<>();

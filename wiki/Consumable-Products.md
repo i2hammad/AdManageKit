@@ -94,21 +94,45 @@ If users see this error, the product wasn't consumed. Reasons:
 2. Developer forgot to call `consumePurchase()`
 3. Old code using deprecated auto-consume
 
-### Fix: Consume Pending Purchases
+### Fix: Consume Leftover Purchases at Startup
+
+Restored purchases do not fire `onNewPurchase` or `onProductPurchased`. Check for them once
+billing is ready, and grant them when they are consumed:
 
 ```kotlin
-// On app start, check for unconsumed purchases
-AppPurchase.getInstance().setPurchaseListener(object : PurchaseListener {
-    override fun onProductPurchased(orderId: String?, originalJson: String?) {
-        // This fires for unconsumed purchases too
-        // Your PurchaseHistoryListener will handle it
-    }
-    // ...
-})
+val billing = AppPurchase.getInstance()
 
-// Verify purchases to trigger callbacks
-AppPurchase.getInstance().verifyPurchased(true)
+billing.setBillingListener(object : BillingListener {
+    override fun onInitBillingFinished(resultCode: Int) {
+        listOf("coins_100", "coins_500", "gems_50")
+            .filter { billing.isProductOwned(it) }
+            .forEach { billing.consumePurchase(it) }
+    }
+}, 5000)
+
+// In your PurchaseHistoryListener
+override fun onPurchaseConsumed(productId: String, purchase: PurchaseResult) {
+    // Save each granted token, so a purchase granted before a crash is not granted twice
+    if (!wasGranted(purchase.purchaseToken)) grantItems(productId, purchase.quantity)
+}
 ```
+
+### Pending and failed purchases (v4.5.0+)
+
+A purchase paid later, such as cash at a store, cannot be consumed until it is paid, so
+`consumePurchase` skips it. A failed consumption is reported, and can be tried again:
+
+```kotlin
+billing.setBillingEventListener(object : BillingEventListener {
+    override fun onPurchasePending(purchase: PurchaseResult) = showWaitingForPayment()
+
+    override fun onBillingError(error: BillingError) {
+        if (error.operation == BillingError.Operation.CONSUME && error.isRetryable) scheduleRetry()
+    }
+})
+```
+
+In a purchase holding several products, consuming one consumes all of them.
 
 ## Server-Side Verification
 
