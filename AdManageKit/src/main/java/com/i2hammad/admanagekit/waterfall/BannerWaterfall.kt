@@ -114,11 +114,13 @@ class BannerWaterfall @JvmOverloads constructor(
             override fun onBannerLoaded(bannerView: View) {
                 if (!settled.compareAndSet(false, true)) {
                     Log.d(TAG, "${provider.provider.displayName} loaded after timeout, ignoring")
+                    releaseOnMain(bannerView)
                     return
                 }
                 handler.removeCallbacks(watchdog)
                 if (token != generation.get()) {
                     Log.d(TAG, "${provider.provider.displayName} loaded for a cancelled chain, ignoring")
+                    releaseOnMain(bannerView)
                     return
                 }
                 Log.d(TAG, "Loaded from ${provider.provider.displayName}")
@@ -127,7 +129,11 @@ class BannerWaterfall @JvmOverloads constructor(
                 if (Looper.myLooper() == Looper.getMainLooper()) {
                     callback.onBannerLoaded(bannerView)
                 } else {
-                    handler.post { callback.onBannerLoaded(bannerView) }
+                    handler.post {
+                        // destroy() may have run since
+                        if (token == generation.get()) callback.onBannerLoaded(bannerView)
+                        else releaseBanner(bannerView)
+                    }
                 }
             }
 
@@ -150,6 +156,19 @@ class BannerWaterfall @JvmOverloads constructor(
         } else {
             provider.loadBanner(context, adUnitId, providerCallback)
         }
+    }
+
+    /**
+     * Releases a banner this waterfall delivered, once the caller no longer shows it.
+     * Providers never destroy a banner they handed out, so without this it leaks.
+     */
+    fun releaseBanner(bannerView: View) {
+        providers.forEach { it.releaseBanner(bannerView) }
+    }
+
+    private fun releaseOnMain(bannerView: View) {
+        if (Looper.myLooper() == Looper.getMainLooper()) releaseBanner(bannerView)
+        else handler.post { releaseBanner(bannerView) }
     }
 
     fun pause() { loadedProvider?.pause() }

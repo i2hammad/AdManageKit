@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.View
+import com.google.android.libraries.ads.mobile.sdk.nativead.NativeAd
 import com.i2hammad.admanagekit.config.AdManageKitConfig
 import com.i2hammad.admanagekit.core.ad.AdKitAdError
 import com.i2hammad.admanagekit.core.ad.AdKitAdValue
@@ -117,11 +118,13 @@ class NativeWaterfall @JvmOverloads constructor(
             override fun onNativeAdLoaded(adView: View, nativeAdRef: Any) {
                 if (!settled.compareAndSet(false, true)) {
                     Log.d(TAG, "${provider.provider.displayName} loaded after timeout, ignoring")
+                    (nativeAdRef as? NativeAd)?.destroy()
                     return
                 }
                 handler.removeCallbacks(watchdog)
                 if (token != generation.get()) {
                     Log.d(TAG, "${provider.provider.displayName} loaded for a cancelled chain, ignoring")
+                    (nativeAdRef as? NativeAd)?.destroy()
                     return
                 }
                 Log.d(TAG, "Loaded from ${provider.provider.displayName}")
@@ -130,7 +133,11 @@ class NativeWaterfall @JvmOverloads constructor(
                 if (Looper.myLooper() == Looper.getMainLooper()) {
                     callback.onNativeAdLoaded(adView, nativeAdRef)
                 } else {
-                    handler.post { callback.onNativeAdLoaded(adView, nativeAdRef) }
+                    handler.post {
+                        // destroy() may have run since
+                        if (token == generation.get()) callback.onNativeAdLoaded(adView, nativeAdRef)
+                        else (nativeAdRef as? NativeAd)?.destroy()
+                    }
                 }
             }
 

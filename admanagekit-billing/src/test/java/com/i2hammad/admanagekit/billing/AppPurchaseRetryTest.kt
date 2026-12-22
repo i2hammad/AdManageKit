@@ -160,6 +160,7 @@ class AppPurchaseRetryTest {
 
     @Test
     fun `query on a disconnected client connects instead of doing nothing`() {
+        finishSetup(BillingClient.BillingResponseCode.BILLING_UNAVAILABLE)
         every { client.isReady } returns false
         billing.queryProductDetails(listOf(PRODUCT), BillingClient.ProductType.SUBS)
         assertEquals(2, setups.size)

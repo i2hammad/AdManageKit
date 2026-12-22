@@ -70,11 +70,11 @@ class AdMobNativeProvider : NativeAdProvider {
                     // it is delivered through the loaded NativeAd's own adEventCallback.
                     nativeAd.adEventCallback = object : NativeAdEventCallback {
                         override fun onAdClicked() {
-                            callback.onNativeAdClicked()
+                            Handler(Looper.getMainLooper()).post { callback.onNativeAdClicked() }
                         }
 
                         override fun onAdImpression() {
-                            callback.onNativeAdImpression()
+                            Handler(Looper.getMainLooper()).post { callback.onNativeAdImpression() }
                         }
 
                         override fun onAdPaid(value: AdValue) {

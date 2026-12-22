@@ -43,6 +43,12 @@ interface BannerAdProvider {
     /** Resume the banner ad (e.g., when activity resumes). */
     fun resume()
 
+    /**
+     * Destroy [bannerView], which this provider or another in the chain handed out through
+     * [BannerAdCallback.onBannerLoaded], now that nothing shows it. Ignore views of other networks.
+     */
+    fun releaseBanner(bannerView: View) {}
+
     /** Release resources held by this provider. */
     fun destroy()
 

@@ -94,6 +94,15 @@ data class OfferInfo(
         get() = !isBaseOffer
 
     /**
+     * `true` for a prepaid plan: paid once for a fixed time, without renewing. The user extends
+     * it by buying the same product again.
+     *
+     * @since 4.4.19
+     */
+    val isPrepaid: Boolean
+        get() = basePhase?.recurrenceMode == ProductDetails.RecurrenceMode.NON_RECURRING
+
+    /**
      * `true` when this offer is an installments base plan — the user commits to a
      * number of payments up front. See [installmentCommitmentPayments].
      *

@@ -10,11 +10,13 @@ import com.android.billingclient.api.ProductDetails.SubscriptionOfferDetails
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.i2hammad.admanagekit.billing.R
 
-class PurchaseDevBottomSheet(
+class PurchaseDevBottomSheet @JvmOverloads constructor(
     private val typeIap: Int,
     private val productDetails: ProductDetails?,
     context: Context,
-    private val purchaseListener: PurchaseListener?
+    private val purchaseListener: PurchaseListener?,
+    /** Shown and bought when the product is not configured in Play, so has no details. */
+    private val productId: String? = productDetails?.productId,
 ) : BottomSheetDialog(context) {
     private lateinit var txtTitle: TextView
     private lateinit var txtDescription: TextView
@@ -42,17 +44,17 @@ class PurchaseDevBottomSheet(
                 val subscriptionDetails = details.subscriptionOfferDetails?.get(0)
                 subscriptionDetails?.pricingPhases?.pricingPhaseList?.get(0)?.formattedPrice
             }
+        } ?: run { txtId.text = productId }
 
-            txtContinuePurchase.setOnClickListener {
-                purchaseListener?.let {
-                    AppPurchase.getInstance().setPurchase(true)
-                    it.onProductPurchased(
-                        details.productId,
-                        "{\"productId\":\"android.test.purchased\",\"type\":\"inapp\",\"title\":\"Tiêu đề mẫu\",\"description\":\"Mô tả mẫu về sản phẩm: android.test.purchased.\",\"skuDetailsToken\":\"AEuhp4Izz50wTvd7YM9wWjPLp8hZY7jRPhBEcM9GAbTYSdUM_v2QX85e8UYklstgqaRC\",\"oneTimePurchaseOfferDetails\":{\"priceAmountMicros\":23207002450,\"priceCurrencyCode\":\"VND\",\"formattedPrice\":\"23.207 ₫\"}}"
-                    )
-                }
-                dismiss()
+        txtContinuePurchase.setOnClickListener {
+            purchaseListener?.let {
+                AppPurchase.getInstance().setPurchase(true)
+                it.onProductPurchased(
+                    productId,
+                    "{\"productId\":\"android.test.purchased\",\"type\":\"inapp\",\"title\":\"Tiêu đề mẫu\",\"description\":\"Mô tả mẫu về sản phẩm: android.test.purchased.\",\"skuDetailsToken\":\"AEuhp4Izz50wTvd7YM9wWjPLp8hZY7jRPhBEcM9GAbTYSdUM_v2QX85e8UYklstgqaRC\",\"oneTimePurchaseOfferDetails\":{\"priceAmountMicros\":23207002450,\"priceCurrencyCode\":\"VND\",\"formattedPrice\":\"23.207 ₫\"}}"
+                )
             }
+            dismiss()
         }
     }
 

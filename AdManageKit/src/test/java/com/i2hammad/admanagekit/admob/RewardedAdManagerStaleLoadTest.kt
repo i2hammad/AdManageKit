@@ -146,6 +146,35 @@ class RewardedAdManagerStaleLoadTest {
         )
     }
 
+    @Test
+    fun `a second timed load joins the running one and both callers are answered`() {
+        val first = RecordingLoadCallback()
+        val second = RecordingLoadCallback()
+        RewardedAdManager.loadRewardedAdWithTimeout(context, LOAD_TIMEOUT_MS, first)
+        RewardedAdManager.loadRewardedAdWithTimeout(context, LOAD_TIMEOUT_MS, second)
+        assertEquals("no second request for the same ad", 1, provider.loadCalls.size)
+
+        provider.triggerLoadSuccess(index = 0)
+
+        assertEquals(1, first.loaded)
+        assertEquals(1, second.loaded)
+    }
+
+    @Test
+    fun `a second tap while a waterfall ad is opening does not start another load`() {
+        RewardedAdManager.loadRewardedAdWithTimeout(context, LOAD_TIMEOUT_MS, RecordingLoadCallback())
+        provider.triggerLoadSuccess(index = 0)
+        val activity = org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).setup().get()
+        val callback = mockk<RewardedAdManager.RewardedAdCallback>(relaxed = true)
+
+        RewardedAdManager.showAd(activity, callback)
+        RewardedAdManager.showAd(activity, callback)
+
+        assertEquals(1, provider.showCallbacks.size)
+        assertEquals(1, provider.loadCalls.size)
+        assertTrue(RewardedAdManager.isShowingAd())
+    }
+
     // ==================== helpers ====================
 
     /** Steps the main looper past the manager's own wait so its timeout handler runs. */

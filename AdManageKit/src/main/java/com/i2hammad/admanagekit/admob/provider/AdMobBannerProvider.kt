@@ -184,6 +184,12 @@ class AdMobBannerProvider(
         }
     }
 
+    override fun releaseBanner(bannerView: View) {
+        if (bannerView !is AdView) return
+        if (adView === bannerView) adView = null
+        bannerView.destroy()
+    }
+
     override fun pause() {
         // Next-Gen SDK's AdView has no pause() - banner lifecycle is managed
         // internally by the SDK now.

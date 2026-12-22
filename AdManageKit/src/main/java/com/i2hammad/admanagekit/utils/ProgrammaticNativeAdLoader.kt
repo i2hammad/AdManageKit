@@ -19,6 +19,7 @@ import com.google.android.libraries.ads.mobile.sdk.nativead.NativeAdEventCallbac
 import com.google.android.libraries.ads.mobile.sdk.nativead.NativeAdLoader
 import com.google.android.libraries.ads.mobile.sdk.nativead.NativeAdLoaderCallback
 import com.google.android.libraries.ads.mobile.sdk.nativead.NativeAdRequest
+import com.google.android.libraries.ads.mobile.sdk.nativead.MediaView
 import com.google.android.libraries.ads.mobile.sdk.nativead.NativeAdView
 import com.google.firebase.analytics.FirebaseAnalytics
 import com.i2hammad.admanagekit.admob.MobileAdsGate
@@ -410,6 +411,11 @@ object ProgrammaticNativeAdLoader {
         container.setTag(R.id.admanagekit_native_ad_tag, null)
     }
 
+    /** SDK ad events arrive on a background thread; app handlers commonly touch views. */
+    private fun runOnMain(action: () -> Unit) {
+        Handler(Looper.getMainLooper()).post { action() }
+    }
+
     /**
      * Creates a pre-configured native ad view for the specified size.
      *
@@ -585,14 +591,12 @@ object ProgrammaticNativeAdLoader {
                             }
                             firebaseAnalytics.logEvent(FirebaseAnalytics.Event.AD_IMPRESSION, params)
                             AdDebugUtils.logEvent(adUnitId, "onAdImpression", "Programmatic native ad impression", true)
-                            if (handle.isCancelled) return
-                            callback.onAdImpression()
+                            runOnMain { if (!handle.isCancelled) callback.onAdImpression() }
                         }
 
                         override fun onAdClicked() {
                             AdDebugUtils.logEvent(adUnitId, "onAdClicked", "Programmatic native ad clicked", true)
-                            if (handle.isCancelled) return
-                            callback.onAdClicked()
+                            runOnMain { if (!handle.isCancelled) callback.onAdClicked() }
                         }
 
                         override fun onAdPaid(value: AdValue) {
@@ -701,9 +705,10 @@ object ProgrammaticNativeAdLoader {
         }
 
         // setNativeAd() no longer exists on NativeAdView - registerNativeAd() both binds the
-        // ad's assets/tracking to this view AND associates its MediaView (auto-discovered via
-        // the getter) in one call.
-        nativeAdView.registerNativeAd(nativeAd, nativeAdView.mediaView)
+        // ad's assets/tracking to this view AND associates its MediaView in one call. The
+        // MediaView is looked up by id: the mediaView getter returns null for a view that is
+        // not attached yet, which left the media area blank.
+        nativeAdView.registerNativeAd(nativeAd, nativeAdView.findViewById<MediaView>(R.id.media_view))
     }
 
     /**

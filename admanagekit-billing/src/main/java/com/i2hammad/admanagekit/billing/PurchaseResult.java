@@ -7,10 +7,13 @@ import androidx.annotation.Nullable;
 
 import com.android.billingclient.api.AccountIdentifiers;
 import com.android.billingclient.api.Purchase;
+import com.android.billingclient.api.SubscriptionManagementActionFlowParams.SubscriptionManagementAction;
 
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import java.util.Locale;
 import java.util.TimeZone;
 
@@ -53,6 +56,9 @@ public class PurchaseResult {
     private List<String> pendingProductIds;
     private String pendingPurchaseToken;
 
+    // What the user can do with this subscription inside the app (Play Billing 9.2.1)
+    private Set<SubscriptionManagementAction> managementActions = Collections.emptySet();
+
     /**
      * Purchase states from Google Play Billing.
      */
@@ -86,6 +92,7 @@ public class PurchaseResult {
         result.originalJson = purchase.getOriginalJson();
         result.signature = purchase.getSignature();
         result.suspended = purchase.isSuspended();
+        result.managementActions = purchase.getAvailableSubscriptionManagementActions();
 
         // A pending upgrade/downgrade the user started but has not paid for yet.
         Purchase.PendingPurchaseUpdate pendingUpdate = purchase.getPendingPurchaseUpdate();
@@ -616,6 +623,18 @@ public class PurchaseResult {
     @Nullable
     public String getPendingPurchaseToken() {
         return pendingPurchaseToken;
+    }
+
+    /**
+     * What the user can do with this subscription without leaving the app. Empty when Play
+     * offers nothing, for prepaid plans, and for one-time products.
+     *
+     * @see AppPurchase#manageSubscription
+     * @since 4.4.19
+     */
+    @NonNull
+    public Set<SubscriptionManagementAction> getAvailableManagementActions() {
+        return managementActions == null ? Collections.<SubscriptionManagementAction>emptySet() : managementActions;
     }
 
     // ==================== Expiry Time Methods ====================

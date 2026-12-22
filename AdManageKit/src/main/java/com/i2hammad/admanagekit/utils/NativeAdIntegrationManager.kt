@@ -8,6 +8,7 @@ import com.google.android.libraries.ads.mobile.sdk.nativead.NativeAd
 import com.i2hammad.admanagekit.admob.AdLoadCallback
 import com.i2hammad.admanagekit.admob.NativeAdManager
 import com.i2hammad.admanagekit.config.AdLoadingStrategy
+import com.i2hammad.admanagekit.core.BillingConfig
 import com.i2hammad.admanagekit.config.AdManageKitConfig
 import com.i2hammad.admanagekit.utils.AdRetryManager
 import java.util.concurrent.ConcurrentHashMap
@@ -158,7 +159,10 @@ object NativeAdIntegrationManager {
 
             AdLoadingStrategy.HYBRID -> {
                 // Try cache first, load fresh if not available
-                if (useCachedAd && NativeAdManager.enableCachingNativeAds) {
+                // A strategy passed by the caller means cache-first even without the older
+                // useCachedAd flag. Retries always go to the network.
+                val cacheFirst = useCachedAd || loadingStrategy == AdLoadingStrategy.HYBRID
+                if (retryAttempt == 0 && cacheFirst && NativeAdManager.enableCachingNativeAds) {
                     val cachedAd = tryGetCachedAd(enhancedAdUnitId, baseAdUnitId, screenType)
 
                     if (cachedAd != null) {
@@ -337,13 +341,16 @@ object NativeAdIntegrationManager {
                 // exhausted, scheduleRetry() silently no-ops and the failure would be swallowed.
                 val shouldRetry = isRetryableError &&
                         AdManageKitConfig.autoRetryFailedAds &&
+                        !BillingConfig.getPurchaseProvider().isPurchased() &&
                         retryAttempt < AdManageKitConfig.maxRetryAttempts
 
                 if (shouldRetry) {
                     // Schedule retry using AdRetryManager
                     AdRetryManager.getInstance().scheduleRetry(
                         adUnitId = enhancedAdUnitId,
-                        attempt = retryAttempt
+                        attempt = retryAttempt,
+                        // See the FRESH_WITH_CACHE_FALLBACK callback: a dropped retry must still answer
+                        onDropped = { originalCallback?.onFailedToLoad(error) }
                     ) {
                         // Recursive call with incremented retry attempt
                         loadNativeAdWithCaching(
@@ -441,6 +448,7 @@ object NativeAdIntegrationManager {
                 // exhausted, scheduleRetry() silently no-ops and the failure would be swallowed.
                 val shouldRetry = isRetryableError &&
                         AdManageKitConfig.autoRetryFailedAds &&
+                        !BillingConfig.getPurchaseProvider().isPurchased() &&
                         retryAttempt < AdManageKitConfig.maxRetryAttempts
 
                 if (shouldRetry) {

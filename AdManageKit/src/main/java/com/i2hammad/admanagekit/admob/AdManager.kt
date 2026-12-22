@@ -123,6 +123,12 @@ class AdManager() {
         }
     }
 
+    /** The SDK reports loads on a background thread; app callbacks navigate and touch views. */
+    private fun runOnMain(action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) action()
+        else Handler(Looper.getMainLooper()).post(action)
+    }
+
     fun initializeFirebase(context: Context) {
         firebaseAnalytics = FirebaseAnalytics.getInstance(context)
     }
@@ -364,8 +370,10 @@ class AdManager() {
 
                 // Only call callback if not already called by timeout
                 if (callbackCalled.compareAndSet(false, true)) {
-                    callback.onNextAction()
-                    callback.onAdLoaded()
+                    runOnMain {
+                        callback.onNextAction()
+                        callback.onAdLoaded()
+                    }
                 } else {
                     // Ad loaded after timeout - it's saved for next use (not wasted!)
                     AdDebugUtils.logEvent(adUnitId, "onAdLoadedAfterTimeout", "Ad saved for next show", true)
@@ -403,8 +411,10 @@ class AdManager() {
 
                 // Only call callback if not already called by timeout
                 if (callbackCalled.compareAndSet(false, true)) {
-                    callback.onNextAction()
-                    callback.onFailedToLoad(loadAdError)
+                    runOnMain {
+                        callback.onNextAction()
+                        callback.onFailedToLoad(loadAdError)
+                    }
                 }
             }
         })
@@ -631,7 +641,7 @@ class AdManager() {
                 // Use the non-null local parameter, not the shared mInterstitialAd field:
                 // a concurrent show/dismiss/load on another thread can null the field between
                 // the assignment above and here, making mInterstitialAd!! throw an NPE.
-                interstitialAdLoadCallback.onAdLoaded(interstitialAd)
+                runOnMain { interstitialAdLoadCallback.onAdLoaded(interstitialAd) }
             }
 
             override fun onAdFailedToLoad(loadAdError: LoadAdError) {
@@ -658,7 +668,7 @@ class AdManager() {
                     }
                 }
                 firebaseAnalytics.logEvent("ad_failed_to_load", params)
-                interstitialAdLoadCallback.onAdFailedToLoad(loadAdError)
+                runOnMain { interstitialAdLoadCallback.onAdFailedToLoad(loadAdError) }
             }
         })
     }
@@ -747,6 +757,18 @@ class AdManager() {
         forceShowInterstitialInternal(activity, callback, adUnitId)
     }
 
+    /** Force show with the per-call options of [InterstitialAdBuilder]. */
+    internal fun forceShowInterstitialWithOptions(
+        activity: Activity,
+        callback: AdManagerCallback,
+        adUnitId: String,
+        fallbackAdUnitIds: List<String>,
+        timeoutMillis: Long,
+        autoReload: Boolean
+    ) {
+        forceShowInterstitialInternal(activity, callback, adUnitId, timeoutMillis, autoReload, fallbackAdUnitIds)
+    }
+
     /**
      * Shows an interstitial ad immediately if one is loaded and ready.
      * Does NOT fetch a new ad if none is available - proceeds to next action.
@@ -812,9 +834,22 @@ class AdManager() {
      * @param activity The activity used to display the ad.
      * @param callback The callback to handle actions after the ad is closed.
      * @param overrideAdUnitId Optional ad unit ID to use instead of the default (used by InterstitialAdBuilder).
+     * @param timeoutMillis Longest wait for a fresh ad, across all ad units tried.
+     * @param autoReload Whether to load the next ad once this one is dismissed.
+     * @param fallbackAdUnitIds Ad units to try in order when the first one fails to load.
      */
-    private fun forceShowInterstitialInternal(activity: Activity, callback: AdManagerCallback, overrideAdUnitId: String? = null) {
-        if (useWaterfall) { forceShowWaterfallInternal(activity, callback); return }
+    private fun forceShowInterstitialInternal(
+        activity: Activity,
+        callback: AdManagerCallback,
+        overrideAdUnitId: String? = null,
+        timeoutMillis: Long = AdManageKitConfig.defaultAdTimeout.inWholeMilliseconds,
+        autoReload: Boolean = AdManageKitConfig.interstitialAutoReload,
+        fallbackAdUnitIds: List<String> = emptyList()
+    ) {
+        if (useWaterfall) {
+            forceShowWaterfallInternal(activity, callback, overrideAdUnitId, timeoutMillis, autoReload)
+            return
+        }
 
         // Prevent duplicate requests if dialog is already showing or ad is being fetched/displayed
         if (isFetchingWithDialog || isDisplayingAd) {
@@ -851,7 +886,8 @@ class AdManager() {
         initializeFirebase(activity)
 
         // IMPORTANT: Save existing cached ad as fallback - DON'T discard it!
-        val cachedAdFallback = mInterstitialAd
+        // The pool can hold an ad after the most recent one (mInterstitialAd) was shown.
+        val cachedAdFallback = mInterstitialAd ?: adPool.values.firstOrNull()
         val hasCachedFallback = cachedAdFallback != null
 
         if (hasCachedFallback) {
@@ -874,9 +910,6 @@ class AdManager() {
         // Show beautiful loading dialog
         val dialogViews = showBeautifulLoadingDialog(activity)
 
-        // Load fresh ad with timeout
-        val adRequest = AdRequest.Builder(currentAdUnitId).build()
-        val timeoutMillis = AdManageKitConfig.defaultAdTimeout.inWholeMilliseconds
         // Once-only outcome guard shared between the GMA load callbacks (background
         // thread) and the timeout handler (main thread). Atomic because with plain
         // vars both sides can pass their checks in a race, showing two ads and/or
@@ -904,57 +937,71 @@ class AdManager() {
                 Log.d("AdManager", "Showing cached fallback ad")
                 AdDebugUtils.logEvent(currentAdUnitId, "showingCachedFallback", "Fresh load failed, showing cached fallback", true)
                 mInterstitialAd = cachedAdFallback
-                val effectiveAutoReload = AdManageKitConfig.interstitialAutoReload
                 // The cached ad may have been loaded under a different ad unit - find its real
                 // pool key so showAd's consume/analytics logic removes and attributes it correctly
                 val fallbackAdUnitId = adPool.entries.firstOrNull { it.value === cachedAdFallback }?.key
                     ?: currentAdUnitId
                 dismissDialogOnce {
                     // Show the specific fallback ad (bypass arbitrary pool selection)
-                    showAd(activity, callback, effectiveAutoReload, fallbackAdUnitId to cachedAdFallback) // Reload after showing fallback
+                    showAd(activity, callback, autoReload, fallbackAdUnitId to cachedAdFallback) // Reload after showing fallback
                 }
                 return true
             }
             return false
         }
 
-        val freshLoadCallback = object : AdLoadCallback<InterstitialAd> {
-            override fun onAdLoaded(interstitialAd: InterstitialAd) {
-                // Always save the ad (even when the timeout already won the race)
-                mInterstitialAd = interstitialAd
+        val adUnitsToTry = (listOf(currentAdUnitId) + fallbackAdUnitIds).distinct()
+        var tryNextAdUnit: (Int) -> Unit = {}
 
+        fun freshLoadCallback(index: Int) = object : AdLoadCallback<InterstitialAd> {
+            private val loadingAdUnitId = adUnitsToTry[index]
+
+            override fun onAdLoaded(interstitialAd: InterstitialAd) {
                 if (!resolved.compareAndSet(false, true)) {
+                    mInterstitialAd = interstitialAd
                     // Timeout already triggered, but ad loaded - it's saved for next time
                     Log.d("AdManager", "Ad loaded after timeout - saved for next show")
                     AdDebugUtils.logEvent(currentAdUnitId, "onAdLoadedAfterTimeout", "Ad saved for next show", true)
                     return
                 }
 
+                // Showing the fresh ad must not cost the cached one: an ad held only by
+                // mInterstitialAd (a splash load) moves to the pool, for the next show.
+                if (cachedAdFallback != null && !adPool.containsValue(cachedAdFallback)) {
+                    adPool.putIfAbsent(currentAdUnitId, cachedAdFallback)
+                }
+                mInterstitialAd = interstitialAd
+
                 Log.d("AdManager", "Fresh interstitial ad loaded for force show")
                 AdDebugUtils.logEvent(currentAdUnitId, "onAdLoaded", "Fresh interstitial loaded for force show", true)
 
-                val effectiveAutoReload = AdManageKitConfig.interstitialAutoReload
                 // Animate dialog dismissal and show the freshly loaded ad
                 // (pass it explicitly so an unrelated pooled ad is never shown instead)
                 dismissDialogOnce {
-                    showAd(activity, callback, effectiveAutoReload, currentAdUnitId to interstitialAd)
+                    showAd(activity, callback, autoReload, loadingAdUnitId to interstitialAd)
                 }
             }
 
             override fun onAdFailedToLoad(loadAdError: LoadAdError) {
-                if (!resolved.compareAndSet(false, true)) return
+                if (resolved.get()) return
                 Log.e("AdManager", "Failed to load fresh interstitial ad: ${loadAdError.message}")
-                AdDebugUtils.logEvent(currentAdUnitId, "onFailedToLoad", "Fresh interstitial failed: ${loadAdError.message}", false)
+                AdDebugUtils.logEvent(loadingAdUnitId, "onFailedToLoad", "Fresh interstitial failed: ${loadAdError.message}", false)
 
                 // Log Firebase event
                 val params = Bundle().apply {
-                    putString(FirebaseAnalytics.Param.AD_UNIT_NAME, currentAdUnitId)
+                    putString(FirebaseAnalytics.Param.AD_UNIT_NAME, loadingAdUnitId)
                     putString("ad_error_code", loadAdError.code.toString())
                     if (AdManageKitConfig.enablePerformanceMetrics) {
                         putString("error_message", loadAdError.message)
                     }
                 }
                 firebaseAnalytics.logEvent("ad_failed_to_load", params)
+
+                if (index + 1 < adUnitsToTry.size) {
+                    Handler(Looper.getMainLooper()).post { tryNextAdUnit(index + 1) }
+                    return
+                }
+                if (!resolved.compareAndSet(false, true)) return
 
                 // Try cached fallback before giving up
                 if (!showCachedFallback()) {
@@ -965,11 +1012,17 @@ class AdManager() {
             }
         }
 
+        tryNextAdUnit = { index ->
+            if (!resolved.get()) {
+                InterstitialAd.load(AdRequest.Builder(adUnitsToTry[index]).build(), freshLoadCallback(index))
+            }
+        }
+
         // The Next-Gen SDK throws if a request is made before MobileAds.initialize() completes.
         // Hold the load until it has; if it hasn't by timeoutMillis, the timeout below shows the
         // cached fallback or moves on, and this wait has nothing left to do.
         MobileAdsGate.runWhenReady(timeoutMillis = timeoutMillis, onTimeout = {}) {
-            if (!resolved.get()) InterstitialAd.load(adRequest, freshLoadCallback)
+            tryNextAdUnit(0)
         }
 
         // Timeout handler
@@ -1025,7 +1078,8 @@ class AdManager() {
                     .alpha(0.3f)
                     .setDuration(600)
                     .withEndAction {
-                        animateDot(dot, 0)
+                        // Stop with the dialog, or the animation runs on and keeps its views alive
+                        if (dot.isAttachedToWindow) animateDot(dot, 0)
                     }
                     .start()
             }
@@ -1291,7 +1345,8 @@ class AdManager() {
             return
         }
 
-        if (specificAd == null && !isReady()) {
+        // specificAd skips isReady(), and a purchase can be restored while it was loading.
+        if (BillingConfig.getPurchaseProvider().isPurchased() || (specificAd == null && !isReady())) {
             callback.onNextAction()
             return
         }
@@ -1498,7 +1553,24 @@ class AdManager() {
         timeoutMillis: Long = AdManageKitConfig.defaultAdTimeout.inWholeMilliseconds,
         showDialogIfLoading: Boolean = true
     ) {
-        if (useWaterfall) { waterfallShowOrWait(activity, callback, timeoutMillis, showDialogIfLoading); return }
+        showOrWaitForAd(
+            activity, callback, timeoutMillis, showDialogIfLoading,
+            AdManageKitConfig.interstitialAutoReload, emptyList()
+        )
+    }
+
+    internal fun showOrWaitForAd(
+        activity: Activity,
+        callback: AdManagerCallback,
+        timeoutMillis: Long,
+        showDialogIfLoading: Boolean,
+        autoReload: Boolean,
+        fallbackAdUnitIds: List<String>
+    ) {
+        if (useWaterfall) {
+            waterfallShowOrWait(activity, callback, timeoutMillis, showDialogIfLoading, autoReload)
+            return
+        }
 
         val purchaseProvider = BillingConfig.getPurchaseProvider()
         if (purchaseProvider.isPurchased()) {
@@ -1513,24 +1585,28 @@ class AdManager() {
             return
         }
 
-        val effectiveAutoReload = AdManageKitConfig.interstitialAutoReload
         when {
             // Case 1: Ad is ready - show immediately
             isReady() -> {
                 AdDebugUtils.logEvent(currentAdUnitId, "showOrWait", "Ad ready, showing immediately", true)
-                showAd(activity, callback, effectiveAutoReload)
+                showAd(activity, callback, autoReload)
             }
 
             // Case 2: Ad is loading - wait for it with timeout
             isAdLoading -> {
                 AdDebugUtils.logEvent(currentAdUnitId, "showOrWait", "Ad loading, waiting with timeout ${timeoutMillis}ms", true)
-                waitForLoadingAd(activity, callback, timeoutMillis, showDialogIfLoading, effectiveAutoReload)
+                waitForLoadingAd(activity, callback, timeoutMillis, showDialogIfLoading, autoReload)
             }
 
             // Case 3: Neither ready nor loading - force load
             else -> {
                 AdDebugUtils.logEvent(currentAdUnitId, "showOrWait", "Ad not loaded/loading, force fetching", true)
-                forceShowInterstitialInternal(activity, callback)
+                forceShowInterstitialInternal(
+                    activity, callback,
+                    timeoutMillis = timeoutMillis,
+                    autoReload = autoReload,
+                    fallbackAdUnitIds = fallbackAdUnitIds
+                )
             }
         }
     }
@@ -1620,6 +1696,28 @@ class AdManager() {
         )
     }
 
+    /**
+     * Settles a waterfall load. A splash or force-show load can replace one that is still
+     * running, and the replaced chain keeps reporting: it must not clear the newer load's
+     * flags or drop its waterfall. If the replaced chain filled and nothing else is ready or
+     * loading, its ad is kept for the next show.
+     *
+     * @return true if [waterfall] is the one the manager now holds
+     */
+    private fun settleWaterfallLoad(waterfall: InterstitialWaterfall, loaded: Boolean): Boolean {
+        if (interstitialWaterfall === waterfall) {
+            isWaterfallLoading = false
+            isAdLoading = false
+            if (!loaded) interstitialWaterfall = null
+            return true
+        }
+        if (loaded && !isWaterfallLoading && interstitialWaterfall?.isAdReady() != true) {
+            interstitialWaterfall = waterfall
+            return true
+        }
+        return false
+    }
+
     private fun loadViaWaterfall(context: Context, adUnitId: String, isRetry: Boolean) {
         val purchaseProvider = BillingConfig.getPurchaseProvider()
         if (purchaseProvider.isPurchased()) return
@@ -1638,17 +1736,14 @@ class AdManager() {
 
         waterfall.load(context, object : InterstitialAdProvider.InterstitialAdCallback {
             override fun onAdLoaded() {
-                isWaterfallLoading = false
-                isAdLoading = false
+                if (!settleWaterfallLoad(waterfall, loaded = true)) return
                 retrier.onLoaded(adUnitId)
                 AdDebugUtils.logEvent(adUnitId, "onAdLoaded", "Interstitial waterfall ad loaded", true)
                 logAdFill(adUnitId, "interstitial")
             }
 
             override fun onAdFailedToLoad(error: AdKitAdError) {
-                isWaterfallLoading = false
-                isAdLoading = false
-                interstitialWaterfall = null
+                if (!settleWaterfallLoad(waterfall, loaded = false)) return
                 AdDebugUtils.logEvent(adUnitId, "onFailedToLoad", "Interstitial waterfall failed: ${error.message}", false)
 
                 val params = Bundle().apply {
@@ -1689,8 +1784,7 @@ class AdManager() {
 
         waterfall.load(context, object : InterstitialAdProvider.InterstitialAdCallback {
             override fun onAdLoaded() {
-                isWaterfallLoading = false
-                isAdLoading = false
+                settleWaterfallLoad(waterfall, loaded = true)
                 if (!callbackCalled) {
                     callbackCalled = true
                     callback.onNextAction(); callback.onAdLoaded()
@@ -1698,9 +1792,7 @@ class AdManager() {
             }
 
             override fun onAdFailedToLoad(error: AdKitAdError) {
-                isWaterfallLoading = false
-                isAdLoading = false
-                interstitialWaterfall = null
+                settleWaterfallLoad(waterfall, loaded = false)
                 if (!callbackCalled) {
                     callbackCalled = true
                     callback.onNextAction()
@@ -1723,6 +1815,12 @@ class AdManager() {
     }
 
     private fun showWaterfallAd(activity: Activity, callback: AdManagerCallback, reloadAd: Boolean) {
+        // The ad may have been loaded before the user bought the app.
+        if (isDisplayingAd || BillingConfig.getPurchaseProvider().isPurchased()) {
+            callback.onNextAction()
+            return
+        }
+
         val waterfall = interstitialWaterfall
         if (waterfall == null || !waterfall.isAdReady()) {
             callback.onNextAction()
@@ -1747,7 +1845,8 @@ class AdManager() {
 
             override fun onAdDismissed() {
                 isDisplayingAd = false
-                interstitialWaterfall = null
+                // A preload started while the ad was up belongs to the next show.
+                if (interstitialWaterfall === waterfall) interstitialWaterfall = null
                 callback.onNextAction()
                 val params = Bundle().apply {
                     putString(FirebaseAnalytics.Param.AD_UNIT_NAME, adUnitId ?: "")
@@ -1760,7 +1859,8 @@ class AdManager() {
 
             override fun onAdFailedToShow(error: AdKitAdError) {
                 isDisplayingAd = false
-                interstitialWaterfall = null
+                // A preload started while the ad was up belongs to the next show.
+                if (interstitialWaterfall === waterfall) interstitialWaterfall = null
                 callback.onNextAction()
                 val params = Bundle().apply {
                     putString(FirebaseAnalytics.Param.AD_UNIT_NAME, adUnitId ?: "")
@@ -1787,7 +1887,13 @@ class AdManager() {
         })
     }
 
-    private fun forceShowWaterfallInternal(activity: Activity, callback: AdManagerCallback) {
+    private fun forceShowWaterfallInternal(
+        activity: Activity,
+        callback: AdManagerCallback,
+        overrideAdUnitId: String? = null,
+        timeoutMillis: Long = AdManageKitConfig.defaultAdTimeout.inWholeMilliseconds,
+        autoReload: Boolean = AdManageKitConfig.interstitialAutoReload
+    ) {
         if (isFetchingWithDialog || isDisplayingAd) { callback.onNextAction(); return }
         if (currentLoadingDialog?.dialog?.isShowing == true) { callback.onNextAction(); return }
         // Never open the loading dialog over a finishing/destroyed activity (see
@@ -1797,21 +1903,20 @@ class AdManager() {
         val purchaseProvider = BillingConfig.getPurchaseProvider()
         if (purchaseProvider.isPurchased()) { callback.onNextAction(); return }
 
-        val currentAdUnitId = adUnitId ?: ""
+        val currentAdUnitId = overrideAdUnitId ?: adUnitId ?: ""
         if (currentAdUnitId.isEmpty()) { callback.onNextAction(); return }
+        adUnitId = currentAdUnitId
 
         initializeFirebase(activity)
 
         // Check if waterfall ad is already ready
         if (interstitialWaterfall?.isAdReady() == true) {
-            val effectiveAutoReload = AdManageKitConfig.interstitialAutoReload
-            showWaterfallAd(activity, callback, effectiveAutoReload)
+            showWaterfallAd(activity, callback, autoReload)
             return
         }
 
         isFetchingWithDialog = true
         val dialogViews = showBeautifulLoadingDialog(activity)
-        val timeoutMillis = AdManageKitConfig.defaultAdTimeout.inWholeMilliseconds
         var resolved = false
         var dialogDismissed = false
 
@@ -1834,20 +1939,16 @@ class AdManager() {
 
         waterfall.load(activity, object : InterstitialAdProvider.InterstitialAdCallback {
             override fun onAdLoaded() {
-                isWaterfallLoading = false
-                isAdLoading = false
+                settleWaterfallLoad(waterfall, loaded = true)
                 if (resolved) return
                 resolved = true
-                val effectiveAutoReload = AdManageKitConfig.interstitialAutoReload
                 dismissDialogOnce {
-                    showWaterfallAd(activity, callback, effectiveAutoReload)
+                    showWaterfallAd(activity, callback, autoReload)
                 }
             }
 
             override fun onAdFailedToLoad(error: AdKitAdError) {
-                isWaterfallLoading = false
-                isAdLoading = false
-                interstitialWaterfall = null
+                settleWaterfallLoad(waterfall, loaded = false)
                 if (resolved) return
                 resolved = true
                 dismissDialogOnce { callback.onNextAction() }
@@ -1866,7 +1967,8 @@ class AdManager() {
         activity: Activity,
         callback: AdManagerCallback,
         timeoutMillis: Long,
-        showDialogIfLoading: Boolean
+        showDialogIfLoading: Boolean,
+        autoReload: Boolean
     ) {
         val purchaseProvider = BillingConfig.getPurchaseProvider()
         if (purchaseProvider.isPurchased()) { callback.onNextAction(); return }
@@ -1874,11 +1976,9 @@ class AdManager() {
         val currentAdUnitId = adUnitId ?: ""
         if (currentAdUnitId.isEmpty()) { callback.onNextAction(); return }
 
-        val effectiveAutoReload = AdManageKitConfig.interstitialAutoReload
-
         when {
             interstitialWaterfall?.isAdReady() == true -> {
-                showWaterfallAd(activity, callback, effectiveAutoReload)
+                showWaterfallAd(activity, callback, autoReload)
             }
             isWaterfallLoading -> {
                 // Wait for current load with timeout
@@ -1895,10 +1995,10 @@ class AdManager() {
                             interstitialWaterfall?.isAdReady() == true -> {
                                 if (dialogViews != null) {
                                     animateDialogDismissal(dialogViews) {
-                                        showWaterfallAd(activity, callback, effectiveAutoReload)
+                                        showWaterfallAd(activity, callback, autoReload)
                                     }
                                 } else {
-                                    showWaterfallAd(activity, callback, effectiveAutoReload)
+                                    showWaterfallAd(activity, callback, autoReload)
                                 }
                             }
                             elapsedMs >= timeoutMillis -> {
@@ -1921,7 +2021,7 @@ class AdManager() {
                 handler.post(checkRunnable)
             }
             else -> {
-                forceShowWaterfallInternal(activity, callback)
+                forceShowWaterfallInternal(activity, callback, null, timeoutMillis, autoReload)
             }
         }
     }

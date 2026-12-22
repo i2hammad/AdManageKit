@@ -178,4 +178,19 @@ class BannerWaterfallTest {
         assertEquals(1, providerA.pauseCount)
         assertEquals(1, providerA.resumeCount)
     }
+
+    @Test
+    fun `a banner nobody will show is released`() {
+        val callback = RecordingBannerCallback()
+        val waterfall = waterfall(listOf(providerA))
+        waterfall.load(context, callback)
+        waterfall.destroy()
+
+        val late = View(context)
+        providerA.triggerLoadSuccess(late)
+        idle()
+
+        assertEquals(emptyList<View>(), callback.loadedViews)
+        assertEquals(listOf(late), providerA.releasedViews)
+    }
 }

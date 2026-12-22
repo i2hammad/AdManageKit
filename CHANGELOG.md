@@ -5,6 +5,25 @@ All notable changes to AdManageKit will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added (billing)
+- `BillingEventListener` with `BillingError`: response and sub-response codes for failed purchases, acknowledgments and consumptions, and `onPurchasePending`.
+- `getPendingPurchases()` and `hasPendingPurchase(id)`, kept up to date by every purchase query.
+- `getSubscriptionActions`, `manageSubscription` and `openSubscriptionCenter`: cancel or restore a subscription inside the app, with Play's page as the fallback.
+- `subscribeWithAddOns` and `purchaseTogether`: several products in one purchase.
+- `getBillingCountry`, `isFeatureSupported` and `OfferInfo.isPrepaid`. Pending payments are now allowed for prepaid plans.
+
+### Changed
+- **Play Billing 9.1.0 → 9.2.1.**
+- Subscriptions in account hold are now detected and no longer count as subscribed, so those users see ads.
+- Native views with `HYBRID` show a preloaded ad before requesting a new one.
+
+### Fixed
+- **Billing:** only the first product of a multi-product purchase was granted. Cancelling or restoring a subscription was announced as a new purchase. Unpaid purchases were sent for consumption. A paid purchase did not count when acknowledging it failed. New subscriptions could read as expired, and a replaced plan stayed active after an upgrade. A listener set after a failed setup was never called. `formatPrice` ignored the currency's decimals. The debug purchase sheet's Continue button did nothing for products not in Play.
+- **Interstitial, app open, rewarded:** `InterstitialAdBuilder.fallback()`, `timeout()` and `autoReload()` were ignored by `show()`. A cached interstitial was lost when a fresh one was shown. The loading dialog's animation ran on after it closed. `maxRetryAttempts = 0` stopped app open ads from loading. Callers waiting on a shared load could go unanswered. Ads could show after a purchase made while they loaded.
+- **Banner, native:** ads arriving after a view was destroyed are released. `showAd`, `hideAd` and `isAdLoaded` work for waterfall banners. Auto-refresh continues after an unfilled refresh. Clicks and impressions of waterfall native ads reach the app and Firebase.
+
 ## [4.4.18] - 2026-12-16
 
 ### Changed

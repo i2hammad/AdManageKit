@@ -10,6 +10,7 @@ import com.google.android.libraries.ads.mobile.sdk.common.LoadAdError
 import com.google.android.libraries.ads.mobile.sdk.interstitial.InterstitialAd
 import com.i2hammad.admanagekit.admob.AdManager
 import com.i2hammad.admanagekit.admob.AdManagerCallback
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * A Compose effect for managing interstitial ads using AdManager.
@@ -144,6 +145,12 @@ fun InterstitialAdEffect(
     val currentOnAdDismissed by rememberUpdatedState(onAdDismissed)
     val currentOnAdFailedToLoad by rememberUpdatedState(onAdFailedToLoad)
 
+    // Set once this effect leaves the screen, so a late load is not shown over the next one
+    val disposed = remember(adUnitId, showMode, maxDisplayCount) { AtomicBoolean(false) }
+    DisposableEffect(disposed) {
+        onDispose { disposed.set(true) }
+    }
+
     LaunchedEffect(adUnitId, showMode, maxDisplayCount) {
         val activity = context.findComponentActivity()
         if (activity != null) {
@@ -184,16 +191,21 @@ fun InterstitialAdEffect(
                         adUnitId,
                         object : AdLoadCallback<InterstitialAd> {
                             override fun onAdLoaded(interstitialAd: InterstitialAd) {
-                                if (completed) return
-                                completed = true
-                                showAd()
+                                // The SDK reports loads on a background thread
+                                activity.runOnUiThread {
+                                    if (completed || disposed.get()) return@runOnUiThread
+                                    completed = true
+                                    showAd()
+                                }
                             }
 
                             override fun onAdFailedToLoad(loadAdError: LoadAdError) {
-                                if (completed) return
-                                completed = true
-                                currentOnAdFailedToLoad?.invoke("Ad failed to load: ${loadAdError.message}")
-                                currentOnAdDismissed?.invoke()
+                                activity.runOnUiThread {
+                                    if (completed || disposed.get()) return@runOnUiThread
+                                    completed = true
+                                    currentOnAdFailedToLoad?.invoke("Ad failed to load: ${loadAdError.message}")
+                                    currentOnAdDismissed?.invoke()
+                                }
                             }
                         }
                     )
@@ -391,7 +403,7 @@ fun rememberInterstitialAdState(
         InterstitialAdState(adUnitId, activity)
     }
 
-    LaunchedEffect(autoLoad) {
+    LaunchedEffect(state, autoLoad) {
         if (autoLoad) {
             state.loadAd()
         }

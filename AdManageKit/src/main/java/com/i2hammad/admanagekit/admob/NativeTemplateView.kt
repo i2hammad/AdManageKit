@@ -3,6 +3,8 @@ package com.i2hammad.admanagekit.admob
 import android.app.Activity
 import android.content.Context
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.AttributeSet
 import android.util.Log
 import android.view.LayoutInflater
@@ -120,7 +122,7 @@ class NativeTemplateView @JvmOverloads constructor(
 
     // Bumped by destroy() so a load still waiting for MobileAds.initialize() is dropped.
     @Volatile
-    private var initWaitGeneration = 0
+    private var loadGeneration = 0
     private val lateInitReload = LateInitReload("NativeTemplateView")
 
     // Waterfall support
@@ -403,7 +405,7 @@ class NativeTemplateView @JvmOverloads constructor(
      * Load native ad using default global strategy from AdManageKitConfig.nativeLoadingStrategy
      */
     fun loadNativeAd(activity: Activity, adUnitId: String) {
-        loadAd(activity, adUnitId, false, callback, null)
+        loadAd(activity, adUnitId, false, callback, AdManageKitConfig.nativeLoadingStrategy)
     }
 
     /**
@@ -418,7 +420,7 @@ class NativeTemplateView @JvmOverloads constructor(
      */
     fun loadNativeAd(activity: Activity, adUnitId: String, adCallback: AdLoadCallback) {
         this.callback = adCallback
-        loadAd(activity, adUnitId, false, adCallback, null)
+        loadAd(activity, adUnitId, false, adCallback, AdManageKitConfig.nativeLoadingStrategy)
     }
 
     /**
@@ -431,7 +433,7 @@ class NativeTemplateView @JvmOverloads constructor(
         loadingStrategy: AdLoadingStrategy? = null
     ) {
         this.callback = adCallback
-        loadAd(activity, adUnitId, false, adCallback, loadingStrategy)
+        loadAd(activity, adUnitId, false, adCallback, loadingStrategy ?: AdManageKitConfig.nativeLoadingStrategy)
     }
 
     /**
@@ -453,6 +455,21 @@ class NativeTemplateView @JvmOverloads constructor(
         loadAdNow(context, adUnitId, useCachedAd, wrapped, loadingStrategy)
     }
 
+    /**
+     * True when the user bought the app since the load started: drops [ad], collapses the view
+     * and fails [callback] once.
+     */
+    private fun blockedByPurchase(ad: NativeAd?, callback: AdLoadCallback?): Boolean {
+        if (!BillingConfig.getPurchaseProvider().isPurchased()) return false
+        ad?.destroy()
+        binding.shimmerContainer.visibility = View.GONE
+        binding.root.visibility = View.GONE
+        callback?.onFailedToLoad(
+            LoadAdError(LoadAdError.ErrorCode.INTERNAL_ERROR, AdManager.PURCHASED_APP_ERROR_MESSAGE, null)
+        )
+        return true
+    }
+
     private fun loadAdNow(
         context: Context,
         adUnitId: String,
@@ -461,6 +478,7 @@ class NativeTemplateView @JvmOverloads constructor(
         loadingStrategy: AdLoadingStrategy? = null
     ) {
         this.adUnitId = adUnitId
+        val generation = loadGeneration
 
         if (adUnitId.isEmpty()) {
             Log.w(TAG, "adUnitId is empty, cannot load ad")
@@ -480,6 +498,8 @@ class NativeTemplateView @JvmOverloads constructor(
 
         if (purchaseProvider.isPurchased()) {
             shimmerFrameLayout.visibility = GONE
+            // Also hides an ad shown before the purchase
+            binding.root.visibility = GONE
             callback?.onFailedToLoad(
                 LoadAdError(
                     LoadAdError.ErrorCode.INTERNAL_ERROR,
@@ -508,6 +528,12 @@ class NativeTemplateView @JvmOverloads constructor(
                 loadingStrategy = loadingStrategy,
                 callback = object : AdLoadCallback() {
                     override fun onAdLoaded() {
+                        // Show a cached ad before telling the app: a view it loads from
+                        // onAdLoaded() shares this screen's slot and would take the ad.
+                        NativeAdIntegrationManager.getAndClearTemporaryCachedAd(screenKey)?.let {
+                            AdDebugUtils.logEvent(adUnitId, "foundCachedAd", "Displaying cached ad from integration manager", true)
+                            displayAd(it)
+                        }
                         callback?.onAdLoaded()
                     }
 
@@ -538,19 +564,12 @@ class NativeTemplateView @JvmOverloads constructor(
                     }
                 }
             ) { enhancedAdUnitId, enhancedCallback ->
-                loadNewAdInternal(context, enhancedAdUnitId, enhancedCallback, useCachedAd, loadingStrategy)
+                loadNewAdInternal(context, enhancedAdUnitId, enhancedCallback, useCachedAd, generation)
             }
 
-            // Check for cached ad from integration manager
-            val temporaryCachedAd = NativeAdIntegrationManager.getAndClearTemporaryCachedAd(screenKey)
-            if (temporaryCachedAd != null) {
-                AdDebugUtils.logEvent(adUnitId, "foundCachedAd",
-                    "Found cached ad for template ${currentTemplate.name} - displaying it", true)
-                displayAd(temporaryCachedAd)
-            }
         } else {
             // Fallback for non-Activity contexts
-            loadNewAdInternal(context, adUnitId, callback, useCachedAd)
+            loadNewAdInternal(context, adUnitId, callback, useCachedAd, generation)
         }
     }
 
@@ -694,8 +713,9 @@ class NativeTemplateView @JvmOverloads constructor(
         adUnitId: String,
         callback: AdLoadCallback?,
         useCachedAd: Boolean = false,
-        loadingStrategy: AdLoadingStrategy? = null
+        generation: Int = loadGeneration
     ) {
+        if (generation != loadGeneration) return // a retry that outlived destroy()
         val adPlaceholder: FrameLayout = binding.flAdPlaceholder
         val shimmerFrameLayout: ShimmerFrameLayout = binding.shimmerContainer
 
@@ -712,6 +732,11 @@ class NativeTemplateView @JvmOverloads constructor(
                 override fun onNativeAdLoaded(nativeAd: NativeAd) {
                     // UI operations on main thread
                     CoroutineScope(Dispatchers.Main).launch {
+                        if (generation != loadGeneration) {
+                            nativeAd.destroy() // nobody would, now that the view is torn down
+                            return@launch
+                        }
+                        if (blockedByPurchase(nativeAd, callback)) return@launch
                         trackDisplayedAd(nativeAd)
 
                         val nativeAdView = LayoutInflater.from(context)
@@ -744,13 +769,13 @@ class NativeTemplateView @JvmOverloads constructor(
                                 firebaseAnalytics?.logEvent(FirebaseAnalytics.Event.AD_IMPRESSION, params)
                                 AdDebugUtils.logEvent(adUnitId, "onAdImpression",
                                     "NativeTemplateView (${currentTemplate.name}) impression", true)
-                                callback?.onAdImpression()
+                                mainHandler.post { callback?.onAdImpression() }
                             }
 
                             override fun onAdClicked() {
                                 AdDebugUtils.logEvent(adUnitId, "onAdClicked",
                                     "NativeTemplateView (${currentTemplate.name}) clicked", true)
-                                callback?.onAdClicked()
+                                mainHandler.post { callback?.onAdClicked() }
                             }
 
                             override fun onAdPaid(value: AdValue) {
@@ -771,36 +796,37 @@ class NativeTemplateView @JvmOverloads constructor(
                 }
 
                 override fun onAdFailedToLoad(adError: LoadAdError) {
-                    // Try cached ad fallback
-                    if (NativeAdManager.enableCachingNativeAds && !useCachedAd) {
-                        val cachedAd = NativeAdManager.getCachedNativeAd(adUnitId, enableFallbackToAnyAd = true)
-                        if (cachedAd != null) {
-                            AdDebugUtils.logEvent(adUnitId, "usedFallbackCache",
-                                "Used fallback cached ad for ${currentTemplate.name} after network failure", true)
-                            CoroutineScope(Dispatchers.Main).launch {
+                    // On the main thread: this touches views, and so do most onFailedToLoad
+                    // handlers. NativeAdLoader delivers the failure on a background thread.
+                    CoroutineScope(Dispatchers.Main).launch {
+                        // Checked before the cache fallback, which would use up a cached ad
+                        if (generation != loadGeneration) return@launch
+                        if (blockedByPurchase(null, callback)) return@launch
+
+                        // Try cached ad fallback
+                        if (NativeAdManager.enableCachingNativeAds && !useCachedAd) {
+                            val cachedAd = NativeAdManager.getCachedNativeAd(adUnitId, enableFallbackToAnyAd = true)
+                            if (cachedAd != null) {
+                                AdDebugUtils.logEvent(adUnitId, "usedFallbackCache",
+                                    "Used fallback cached ad for ${currentTemplate.name} after network failure", true)
                                 displayAd(cachedAd)
                                 callback?.onAdLoaded()
+                                return@launch
                             }
-                            return
                         }
-                    }
 
-                    AdDebugUtils.logEvent(adUnitId, "onFailedToLoad",
-                        "NativeTemplateView (${currentTemplate.name}) failed: ${adError.message}", false)
+                        AdDebugUtils.logEvent(adUnitId, "onFailedToLoad",
+                            "NativeTemplateView (${currentTemplate.name}) failed: ${adError.message}", false)
 
-                    val params = Bundle().apply {
-                        putString(FirebaseAnalytics.Param.AD_UNIT_NAME, adUnitId)
-                        putString("ad_error_code", adError.code.toString())
-                        if (AdManageKitConfig.enablePerformanceMetrics) {
-                            putString("error_message", adError.message)
+                        val params = Bundle().apply {
+                            putString(FirebaseAnalytics.Param.AD_UNIT_NAME, adUnitId)
+                            putString("ad_error_code", adError.code.toString())
+                            if (AdManageKitConfig.enablePerformanceMetrics) {
+                                putString("error_message", adError.message)
+                            }
                         }
-                    }
-                    firebaseAnalytics?.logEvent("ad_failed_to_load", params)
+                        firebaseAnalytics?.logEvent("ad_failed_to_load", params)
 
-                    // UI ops AND the app callback on the main thread: onFailedToLoad handlers
-                    // commonly touch views (hide a spinner/container). NativeAdLoader delivers
-                    // this callback on a background thread, so deliver onFailedToLoad here too.
-                    CoroutineScope(Dispatchers.Main).launch {
                         adPlaceholder.visibility = GONE
                         shimmerFrameLayout.visibility = GONE
                         callback?.onFailedToLoad(adError)
@@ -811,14 +837,13 @@ class NativeTemplateView @JvmOverloads constructor(
             // The Next-Gen SDK throws if a request is made before MobileAds.initialize()
             // completes, so wait for it here. A wait that times out fails through the
             // callback above; one outlived by destroy() is dropped.
-            val generation = initWaitGeneration
             if (!MobileAdsGate.awaitReady()) {
-                if (generation == initWaitGeneration) {
+                if (generation == loadGeneration) {
                     nativeAdLoaderCallback.onAdFailedToLoad(MobileAdsGate.timeoutError())
                 }
                 return@launch
             }
-            if (generation != initWaitGeneration) return@launch
+            if (generation != loadGeneration) return@launch
 
             // Load ad on main thread (required by AdMob)
             withContext(Dispatchers.Main) {
@@ -974,6 +999,8 @@ class NativeTemplateView @JvmOverloads constructor(
 
         if (purchaseProvider.isPurchased()) {
             shimmerFrameLayout.visibility = GONE
+            // Also hides an ad shown before the purchase
+            binding.root.visibility = GONE
             callback?.onFailedToLoad(
                 LoadAdError(
                     LoadAdError.ErrorCode.INTERNAL_ERROR,
@@ -1037,6 +1064,8 @@ class NativeTemplateView @JvmOverloads constructor(
         val purchaseProvider = BillingConfig.getPurchaseProvider()
         if (purchaseProvider.isPurchased()) {
             shimmerFrameLayout.visibility = GONE
+            // Also hides an ad shown before the purchase
+            binding.root.visibility = GONE
             callback?.onFailedToLoad(
                 LoadAdError(LoadAdError.ErrorCode.INTERNAL_ERROR, AdManager.PURCHASED_APP_ERROR_MESSAGE, null)
             )
@@ -1053,11 +1082,16 @@ class NativeTemplateView @JvmOverloads constructor(
 
         waterfall.load(context, callback = object : NativeAdProvider.NativeAdCallback {
             override fun onNativeAdLoaded(adView: android.view.View, nativeAdRef: Any) {
+                if (blockedByPurchase(nativeAdRef as? NativeAd, callback)) return
                 waterfallNativeAdRef = nativeAdRef
 
                 // AdMob returns raw NativeAd — use existing template layout and population logic
                 if (nativeAdRef is NativeAd) {
+                    // displayAd() installs its own callback; the provider's one carries the
+                    // impression, click and paid events of this load
+                    val events = nativeAdRef.adEventCallback
                     displayAd(nativeAdRef)
+                    nativeAdRef.adEventCallback = events
                 } else {
                     // Non-AdMob provider (e.g. Yandex) returns a pre-built view.
                     // Destroy the previously displayed AdMob ad it replaces (if any).
@@ -1077,7 +1111,7 @@ class NativeTemplateView @JvmOverloads constructor(
             }
 
             override fun onNativeAdFailedToLoad(error: AdKitAdError) {
-                nativeWaterfall = null
+                if (nativeWaterfall === waterfall) nativeWaterfall = null
                 adPlaceholder.visibility = GONE
                 shimmerFrameLayout.visibility = GONE
 
@@ -1126,6 +1160,9 @@ class NativeTemplateView @JvmOverloads constructor(
 
     // =================== LIFECYCLE / CLEANUP ===================
 
+    /** SDK ad events arrive on a background thread; app handlers commonly touch views. */
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     /**
      * Tracks the currently displayed NativeAd, destroying the previously displayed
      * one when it is replaced. Never destroys the ad that was just handed to us
@@ -1150,7 +1187,7 @@ class NativeTemplateView @JvmOverloads constructor(
      */
     fun destroy() {
         lateInitReload.cancel()
-        initWaitGeneration++
+        loadGeneration++
         val displayedAd = currentNativeAd
         currentNativeAd = null
         displayedAd?.destroy()
@@ -1163,9 +1200,8 @@ class NativeTemplateView @JvmOverloads constructor(
             waterfallRef.destroy()
         }
 
-        // Do NOT call nativeWaterfall?.destroy() here: its providers come from the
-        // global AdProviderConfig chain and are shared across views, so destroying
-        // them could tear down ads owned by other views. Dropping the reference is enough.
+        // Cancels an in-flight chain. The shared providers themselves are left alone.
+        nativeWaterfall?.destroy()
         nativeWaterfall = null
     }
 

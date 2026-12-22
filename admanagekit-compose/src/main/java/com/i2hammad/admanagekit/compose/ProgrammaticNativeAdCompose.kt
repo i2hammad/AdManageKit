@@ -3,6 +3,7 @@ package com.i2hammad.admanagekit.compose
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -169,12 +170,14 @@ fun ProgrammaticNativeAdCompose(
     // Collapsing the height (rather than returning early) keeps the cleanup
     // DisposableEffect below composed, so a held ad is still released on dispose.
     val hasAd = nativeAdView != null || providerAdView != null
-    val slotHeight = if (hasError && !hasAd) 0.dp else adHeight
+    // A minimum, not a fixed height: a MEDIUM ad with a long body is taller than 120dp and
+    // would have its call-to-action button cut off.
+    val slotHeight = if (hasError && !hasAd) Modifier.height(0.dp) else Modifier.heightIn(min = adHeight)
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(slotHeight),
+            .then(slotHeight),
         contentAlignment = Alignment.Center
     ) {
         when {

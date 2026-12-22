@@ -162,6 +162,78 @@ billing.setOfferPersonalized(true)
 Applied to every flow the library launches (`purchase`, `subscribe`,
 `updateSubscription`). Set after sign-in; pass `null` on sign-out.
 
+### 11. Errors With a Reason (v4.4.19+)
+
+`PurchaseListener.displayErrorMessage` only carries text. `BillingEventListener` adds
+Play's codes, so the app can react to the cause. Both listeners work side by side.
+
+```kotlin
+billing.setBillingEventListener(object : BillingEventListener {
+    override fun onBillingError(error: BillingError) {
+        when {
+            error.isInsufficientFunds -> showCheaperPlan()
+            error.isUserIneligible -> showBaseOffer()
+            error.isRetryable -> showTryAgain()
+        }
+    }
+
+    override fun onPurchasePending(purchase: PurchaseResult) {
+        showMessage("Waiting for your payment")   // grant nothing yet
+    }
+})
+
+billing.hasPendingPurchase("premium_lifetime")    // also true after an app restart
+billing.pendingPurchases
+```
+
+A user closing the purchase sheet is not an error; it stays in `onUserCancelBilling`.
+
+### 12. Cancel or Restore a Subscription in the App (v4.4.19+)
+
+```kotlin
+// Show a button only for what Play allows on this device and subscription
+val actions = billing.getSubscriptionActions("premium_monthly")
+cancelButton.isVisible = SubscriptionManagementAction.CANCEL in actions
+restoreButton.isVisible = SubscriptionManagementAction.RESTORE in actions
+
+billing.manageSubscription(activity, "premium_monthly", SubscriptionManagementAction.CANCEL) { code ->
+    refreshUi()   // the subscription is already re-read here
+}
+
+// Play's own page: works everywhere, and is the fallback when the set is empty
+billing.openSubscriptionCenter(activity, "premium_monthly")
+```
+
+Play shows its own confirmation. A cancelled subscription stays active until it expires.
+`onProductPurchased` is not called for these changes.
+
+### 13. Several Products in One Purchase (v4.4.19+)
+
+```kotlin
+// A subscription with add-ons
+val base = billing.getBaseOffer("premium_monthly")
+val extra = billing.getBaseOffer("cloud_monthly")
+if (base != null && extra != null) {
+    billing.subscribeWithAddOns(activity, base, listOf(extra))
+}
+
+// A bundle of one-time products
+val bundle = listOf("theme_pack", "font_pack").mapNotNull { billing.getBestOneTimeOffer(it) }
+billing.purchaseTogether(activity, bundle)
+```
+
+`onProductPurchased` fires once for the purchase, `onNewPurchase` once per product. Add-ons
+must renew with the same billing period as the base, prepaid plans cannot be combined, and
+Play does not offer add-ons in South Korea. Do not mix consumables with permanent products.
+
+### 14. Country and Device Support (v4.4.19+)
+
+```kotlin
+billing.getBillingCountry { code -> if (code == "PK") showLocalOffer() }   // null if unavailable
+billing.isFeatureSupported(BillingClient.FeatureType.IN_APP_MESSAGING)
+offer.isPrepaid   // paid once, does not renew; buy it again to extend
+```
+
 ## Pages
 
 - [[Purchase Categories]] - Product classification system

@@ -175,6 +175,57 @@ class AppOpenManager(private val myApplication: Application, private var adUnitI
     private var pendingFetchTimeoutRunnable: Runnable? = null
 
     /**
+     * Parks [callback] on the load that is already running. It hears back exactly once: the
+     * load's result, or a timeout after [timeoutMillis]. Callers already parked stay parked.
+     */
+    private fun attachToInFlightFetch(callback: AdLoadCallback, timeoutMillis: Long) {
+        var answered = false
+        val timeout = scheduleTimeout(timeoutMillis) {
+            if (!answered) {
+                answered = true
+                callback.onFailedToLoad(LoadAdError(LoadAdError.ErrorCode.TIMEOUT, "Ad load timed out", null))
+            }
+        }
+        val previous = pendingFetchCallback
+        pendingFetchCallback = object : AdLoadCallback() {
+            override fun onAdLoaded() {
+                previous?.onAdLoaded()
+                if (answered) return
+                answered = true
+                cancelTimeout(timeout)
+                callback.onAdLoaded()
+            }
+
+            override fun onFailedToLoad(error: AdKitError?) {
+                previous?.onFailedToLoad(error)
+                if (answered) return
+                answered = true
+                cancelTimeout(timeout)
+                callback.onFailedToLoad(error)
+            }
+        }
+    }
+
+    /** Adds [callback] to the running dialog fetch, keeping any caller already waiting on it. */
+    private fun attachToDialogFetch(callback: AdManagerCallback) {
+        val previous = dialogFetchCallback
+        dialogFetchCallback = if (previous == null) callback else object : AdManagerCallback() {
+            override fun onNextAction() { previous.onNextAction(); callback.onNextAction() }
+            override fun onFailedToLoad(error: AdKitError?) { previous.onFailedToLoad(error); callback.onFailedToLoad(error) }
+            override fun onAdLoaded() { previous.onAdLoaded(); callback.onAdLoaded() }
+            override fun onAdShowed() { previous.onAdShowed(); callback.onAdShowed() }
+            override fun onAdTimedOut() { previous.onAdTimedOut(); callback.onAdTimedOut() }
+        }
+    }
+
+    /** Closes a welcome dialog whose ad will not be shown. It is not cancelable by the user. */
+    private fun dismissWelcomeDialogNow() {
+        if (isShowingAd.get()) return // the showing ad dismisses it
+        currentWelcomeDialog?.let { dismissDialogSafely(it.dialog) }
+        currentWelcomeDialog = null
+    }
+
+    /**
      * Get themed context for dialog inflation.
      * Uses activity's theme if it has Material attributes (preserves app colors),
      * otherwise wraps with Material3 as fallback for non-Material themes.
@@ -829,8 +880,9 @@ class AppOpenManager(private val myApplication: Application, private var adUnitI
      */
     private fun showLoadedAd(activity: Activity, callback: AdManagerCallback?) {
         // Check if we can show the ad
-        if (isShowingAd.get() || activity.isFinishing) {
+        if (isShowingAd.get() || activity.isFinishing || BillingConfig.getPurchaseProvider().isPurchased()) {
             Log.d(LOG_TAG, "Cannot show ad: isShowingAd=${isShowingAd.get()}, isFinishing=${activity.isFinishing}")
+            dismissWelcomeDialogNow()
             callback?.onNextAction()
             return
         }
@@ -838,6 +890,7 @@ class AppOpenManager(private val myApplication: Application, private var adUnitI
         // Additional check: ensure activity is still valid and resumed
         if (activity.isDestroyed) {
             Log.d(LOG_TAG, "Cannot show ad: activity is destroyed")
+            dismissWelcomeDialogNow()
             callback?.onNextAction()
             return
         }
@@ -845,6 +898,7 @@ class AppOpenManager(private val myApplication: Application, private var adUnitI
         // Check if we have an ad to show
         if (appOpenAd == null) {
             Log.d(LOG_TAG, "Cannot show ad: appOpenAd is null")
+            dismissWelcomeDialogNow()
             callback?.onNextAction()
             return
         }
@@ -918,7 +972,7 @@ class AppOpenManager(private val myApplication: Application, private var adUnitI
                     // A dialog fetch is already in progress (e.g. started by onStart's
                     // showAdIfAvailable). Attach our callback so the result reaches the caller.
                     Log.d(LOG_TAG, "forceShowAdIfAvailable: attaching callback to in-progress waterfall fetch")
-                    dialogFetchCallback = adManagerCallback
+                    attachToDialogFetch(adManagerCallback)
                 } else {
                     showWaterfallWithWelcomeDialog(activity, adManagerCallback)
                 }
@@ -943,7 +997,7 @@ class AppOpenManager(private val myApplication: Application, private var adUnitI
                 // A dialog fetch is already in progress (e.g. started by onStart's
                 // showAdIfAvailable). Attach our callback so the result reaches the caller.
                 Log.d(LOG_TAG, "forceShowAdIfAvailable: attaching callback to in-progress fetch")
-                dialogFetchCallback = adManagerCallback
+                attachToDialogFetch(adManagerCallback)
             } else {
                 // No cached ad - always show welcome dialog while fetching
                 Log.d(LOG_TAG, "No cached ad, fetching with welcome dialog.")
@@ -1201,7 +1255,7 @@ class AppOpenManager(private val myApplication: Application, private var adUnitI
 
             override fun onAdFailedToLoad(error: AdKitAdError) {
                 isLoading.set(false)
-                appOpenWaterfall = null
+                if (appOpenWaterfall === waterfall) appOpenWaterfall = null
                 AdDebugUtils.logEvent(adUnitId, "onFailedToLoad", "App open waterfall failed: ${error.message}", false)
                 logFailedToLoadEvent(LoadAdError(LoadAdError.ErrorCode.INTERNAL_ERROR, error.message, null))
 
@@ -1231,24 +1285,27 @@ class AppOpenManager(private val myApplication: Application, private var adUnitI
         if (isLoading.get()) {
             if (isFetchingWithDialog) {
                 Log.d(LOG_TAG, "fetchViaWaterfall: attaching callback to in-progress dialog fetch")
-                dialogFetchCallback = object : AdManagerCallback() {
-                    override fun onAdLoaded() { adLoadCallback.onAdLoaded() }
-                    override fun onFailedToLoad(error: AdKitError?) { adLoadCallback.onFailedToLoad(error) }
-                    override fun onNextAction() {}
-                    override fun onAdTimedOut() { adLoadCallback.onFailedToLoad(LoadAdError(LoadAdError.ErrorCode.TIMEOUT, "Ad load timed out", null)) }
-                }
+                attachToDialogFetch(object : AdManagerCallback() {
+                    private var answered = false
+                    private fun answer(action: () -> Unit) {
+                        if (answered) return
+                        answered = true
+                        action()
+                    }
+                    override fun onAdLoaded() = answer { adLoadCallback.onAdLoaded() }
+                    override fun onFailedToLoad(error: AdKitError?) = answer { adLoadCallback.onFailedToLoad(error) }
+                    override fun onAdTimedOut() = answer {
+                        adLoadCallback.onFailedToLoad(LoadAdError(LoadAdError.ErrorCode.TIMEOUT, "Ad load timed out", null))
+                    }
+                    // The flow ended without the ad being shown
+                    override fun onNextAction() = answer {
+                        adLoadCallback.onFailedToLoad(LoadAdError(LoadAdError.ErrorCode.INTERNAL_ERROR, "Ad was not shown", null))
+                    }
+                })
             } else {
                 // Background no-callback fetch is running (e.g. excluded-activity preload).
                 // Attach callback so it fires when the background load completes.
-                Log.d(LOG_TAG, "fetchViaWaterfall: attaching callback to in-progress background fetch")
-                // Cancel previous pending timeout if overwriting
-                pendingFetchTimeoutRunnable?.let { cancelTimeout(it) }
-                pendingFetchCallback = adLoadCallback
-                pendingFetchTimeoutRunnable = scheduleTimeout(timeoutMillis) {
-                    pendingFetchCallback = null
-                    pendingFetchTimeoutRunnable = null
-                    adLoadCallback.onFailedToLoad(LoadAdError(LoadAdError.ErrorCode.TIMEOUT, "Ad load timed out", null))
-                }
+                attachToInFlightFetch(adLoadCallback, timeoutMillis)
             }
             return
         }
@@ -1259,10 +1316,7 @@ class AppOpenManager(private val myApplication: Application, private var adUnitI
         val timeoutRunnable = scheduleTimeout(timeoutMillis) {
             hasTimedOut = true
             isLoading.set(false)
-            // Also clear pending callback to prevent stale timeout
-            pendingFetchCallback = null
-            pendingFetchTimeoutRunnable?.let { cancelTimeout(it) }
-            pendingFetchTimeoutRunnable = null
+            // Parked callers stay parked: the request still answers them, or their own timeout does
             adLoadCallback.onFailedToLoad(LoadAdError(LoadAdError.ErrorCode.TIMEOUT, "Ad load timed out", null))
         }
 
@@ -1290,7 +1344,7 @@ class AppOpenManager(private val myApplication: Application, private var adUnitI
 
             override fun onAdFailedToLoad(error: AdKitAdError) {
                 isLoading.set(false)
-                appOpenWaterfall = null
+                if (appOpenWaterfall === waterfall) appOpenWaterfall = null
 
                 // Notify any pending callback
                 val pending = pendingFetchCallback
@@ -1326,13 +1380,17 @@ class AppOpenManager(private val myApplication: Application, private var adUnitI
     }
 
     private fun showWaterfallLoadedAd(activity: Activity, callback: AdManagerCallback?) {
-        if (isShowingAd.get() || activity.isFinishing || activity.isDestroyed) {
+        if (isShowingAd.get() || activity.isFinishing || activity.isDestroyed ||
+            BillingConfig.getPurchaseProvider().isPurchased()
+        ) {
+            dismissWelcomeDialogNow()
             callback?.onNextAction()
             return
         }
 
         val waterfall = appOpenWaterfall
         if (waterfall == null || !waterfall.isAdReady()) {
+            dismissWelcomeDialogNow()
             callback?.onNextAction()
             return
         }
@@ -1353,7 +1411,8 @@ class AppOpenManager(private val myApplication: Application, private var adUnitI
 
             override fun onAdDismissed() {
                 Handler(Looper.getMainLooper()).post {
-                    appOpenWaterfall = null
+                    // An ad prefetched while this one was up belongs to the next show
+                    if (appOpenWaterfall === waterfall) appOpenWaterfall = null
                     isShowingAd.set(false)
                     currentWelcomeDialog = null
                     AdDebugUtils.logEvent(adUnitId, "onAdDismissed", "App open waterfall ad dismissed", true)
@@ -1367,7 +1426,7 @@ class AppOpenManager(private val myApplication: Application, private var adUnitI
             override fun onAdFailedToShow(error: AdKitAdError) {
                 Handler(Looper.getMainLooper()).post {
                     isShowingAd.set(false)
-                    appOpenWaterfall = null
+                    if (appOpenWaterfall === waterfall) appOpenWaterfall = null
                     AdDebugUtils.logEvent(adUnitId, "onFailedToShow", "App open waterfall failed to show: ${error.message}", false)
                     currentWelcomeDialog?.let { dv ->
                         dismissDialogSafely(dv.dialog)
@@ -1500,11 +1559,12 @@ class AppOpenManager(private val myApplication: Application, private var adUnitI
         waterfall.load(myApplication, object : AppOpenAdProvider.AppOpenAdCallback {
             override fun onAdLoaded() {
                 Handler(Looper.getMainLooper()).post {
+                    // Set even after a timeout: the late ad stays cached and needs its age
+                    if (appOpenWaterfall === waterfall) adLoadTime = System.currentTimeMillis()
                     if (!hasTimedOut) {
                         cancelTimeout(timeoutRunnable)
                         isLoading.set(false)
                         isFetchingWithDialog = false
-                        adLoadTime = System.currentTimeMillis()
                         val loadedCallback = dialogFetchCallback
                         dialogFetchCallback = null
                         AdDebugUtils.logEvent(adUnitId, "onAdLoaded", "App open waterfall ad loaded with dialog", true)
@@ -1530,7 +1590,7 @@ class AppOpenManager(private val myApplication: Application, private var adUnitI
 
             override fun onAdFailedToLoad(error: AdKitAdError) {
                 Handler(Looper.getMainLooper()).post {
-                    appOpenWaterfall = null
+                    if (appOpenWaterfall === waterfall) appOpenWaterfall = null
                     if (!hasTimedOut) {
                         cancelTimeout(timeoutRunnable)
                         isLoading.set(false)
@@ -1769,12 +1829,29 @@ class AppOpenManager(private val myApplication: Application, private var adUnitI
      */
     fun isAdLoading(): Boolean = isLoading.get()
 
+    /** Ends a background fetch that will not be retried, and answers whoever is parked on it. */
+    private fun settleFailedFetch(error: LoadAdError) {
+        isLoading.set(false)
+        val pending = pendingFetchCallback
+        pendingFetchCallback = null
+        pendingFetchTimeoutRunnable?.let { cancelTimeout(it) }
+        pendingFetchTimeoutRunnable = null
+        pending?.onFailedToLoad(error)
+    }
+
     /**
      * Fetch ad with exponential backoff retry logic.
      * Uses isLoading flag to prevent concurrent ad requests.
      */
     private fun fetchAdWithRetry(retryCount: Int) {
         if (isAdAvailable()) {
+            if (retryCount > 0) {
+                // Another path loaded an ad while this retry waited; the retry still owns isLoading
+                isLoading.set(false)
+                val pending = pendingFetchCallback
+                pendingFetchCallback = null
+                pending?.onAdLoaded()
+            }
             return
         }
 
@@ -1793,7 +1870,8 @@ class AppOpenManager(private val myApplication: Application, private var adUnitI
             return
         }
 
-        if (retryCount >= AdManageKitConfig.maxRetryAttempts) {
+        // retryCount 0 is the load itself, so a limit of 0 means "no retries", not "no ads"
+        if (retryCount > AdManageKitConfig.maxRetryAttempts) {
             isLoading.set(false)  // Reset loading state
             AdDebugUtils.logEvent(adUnitId, "maxRetriesExceeded", "App open ad max retry attempts exceeded", false)
             return
@@ -1852,19 +1930,14 @@ class AppOpenManager(private val myApplication: Application, private var adUnitI
                             AdRetryManager.getInstance().scheduleRetry(
                                 adUnitId = adUnitId,
                                 attempt = retryCount,
-                                maxAttempts = AdManageKitConfig.maxRetryAttempts
+                                maxAttempts = AdManageKitConfig.maxRetryAttempts,
+                                // A cancelled retry never runs; isLoading would stay set and block every later load
+                                onDropped = { settleFailedFetch(loadAdError) }
                             ) {
                                 fetchAdWithRetry(retryCount + 1)
                             }
                         } else {
-                            isLoading.set(false)  // Reset loading state only if not retrying
-
-                            // Notify any pending callback
-                            val pending = pendingFetchCallback
-                            pendingFetchCallback = null
-                            pendingFetchTimeoutRunnable?.let { cancelTimeout(it) }
-                            pendingFetchTimeoutRunnable = null
-                            pending?.onFailedToLoad(loadAdError)
+                            settleFailedFetch(loadAdError)
                         }
                     }
                 }
@@ -1940,13 +2013,7 @@ class AppOpenManager(private val myApplication: Application, private var adUnitI
         // attach callback so it fires when the in-progress load completes
         if (!isLoading.compareAndSet(false, true)) {
             Log.d(LOG_TAG, "fetchAd: attaching callback to in-progress load")
-            pendingFetchTimeoutRunnable?.let { cancelTimeout(it) }
-            pendingFetchCallback = adLoadCallback
-            pendingFetchTimeoutRunnable = scheduleTimeout(timeoutMillis) {
-                pendingFetchCallback = null
-                pendingFetchTimeoutRunnable = null
-                adLoadCallback.onFailedToLoad(LoadAdError(LoadAdError.ErrorCode.TIMEOUT, "Ad load timed out", null))
-            }
+            attachToInFlightFetch(adLoadCallback, timeoutMillis)
             return
         }
 
@@ -1964,10 +2031,7 @@ class AppOpenManager(private val myApplication: Application, private var adUnitI
         val timeoutRunnable = scheduleTimeout(timeoutMillis) {
             hasTimedOut = true
             isLoading.set(false)
-            // Clear pending callback to prevent stale timeout
-            pendingFetchCallback = null
-            pendingFetchTimeoutRunnable?.let { cancelTimeout(it) }
-            pendingFetchTimeoutRunnable = null
+            // Parked callers stay parked: the request still answers them, or their own timeout does
             val loadAdError = LoadAdError(LoadAdError.ErrorCode.TIMEOUT, "Ad load timed out", null)
             Log.e(LOG_TAG, "onAdFailedToLoad: timeout after $timeoutMillis ms")
             adLoadCallback.onFailedToLoad(loadAdError)
@@ -2231,6 +2295,11 @@ class AppOpenManager(private val myApplication: Application, private var adUnitI
                 pendingAdCallback?.onNextAction()
                 pendingAdCallback = null
             }
+        } else if (pendingAdToShow.getAndSet(false)) {
+            // Purchased while the ad was loading: no ad, but the caller still has to move on
+            val callback = pendingAdCallback
+            pendingAdCallback = null
+            callback?.onNextAction()
         }
     }
 

@@ -173,6 +173,7 @@ class FakeBannerProvider(
 
     val loadCalls = mutableListOf<LoadCall>()
     var destroyCount = 0
+    val releasedViews = mutableListOf<View>()
     var pauseCount = 0
     var resumeCount = 0
 
@@ -200,6 +201,10 @@ class FakeBannerProvider(
 
     fun triggerLoadFailure(error: AdKitAdError = testError(), index: Int = loadCalls.lastIndex) {
         loadCalls[index].callback.onBannerFailedToLoad(error)
+    }
+
+    override fun releaseBanner(bannerView: View) {
+        releasedViews += bannerView
     }
 
     override fun pause() {

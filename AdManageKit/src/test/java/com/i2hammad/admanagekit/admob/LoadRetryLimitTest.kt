@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.google.android.libraries.ads.mobile.sdk.MobileAds
+import com.google.android.libraries.ads.mobile.sdk.appopen.AppOpenAd
 import com.google.android.libraries.ads.mobile.sdk.common.AdLoadCallback as GmaLoadCallback
 import com.google.android.libraries.ads.mobile.sdk.common.LoadAdError
 import com.google.android.libraries.ads.mobile.sdk.interstitial.InterstitialAd
@@ -194,6 +195,50 @@ class LoadRetryLimitTest {
         waitTenMinutes()
         requests = 0
         assertLimited { manager.fetchAd() }
+    }
+
+    private fun failAppOpens() {
+        mockkObject(AppOpenAd.Companion)
+        every { AppOpenAd.load(any(), any<GmaLoadCallback<AppOpenAd>>()) } answers {
+            requests++
+            secondArg<GmaLoadCallback<AppOpenAd>>().onAdFailedToLoad(noFill())
+        }
+    }
+
+    @Test
+    fun `app open still loads when no retries are allowed`() {
+        AdManageKitConfig.maxRetryAttempts = 0
+        failAppOpens()
+        val manager = AppOpenManager(context as Application, UNIT)
+        waitTenMinutes()
+        requests = 0
+        manager.fetchAd()
+        waitTenMinutes()
+        assertEquals("the load itself is not a retry", 1, requests)
+    }
+
+    @Test
+    fun `everyone waiting on one app open load is answered once`() {
+        mockkObject(AppOpenAd.Companion)
+        val loads = mutableListOf<GmaLoadCallback<AppOpenAd>>()
+        every { AppOpenAd.load(any(), any<GmaLoadCallback<AppOpenAd>>()) } answers { loads += secondArg<GmaLoadCallback<AppOpenAd>>() }
+        AdManageKitConfig.autoRetryFailedAds = false
+        val manager = AppOpenManager(context as Application, UNIT)
+        val answers = IntArray(3)
+        fun waiter(i: Int) = object : AdLoadCallback() {
+            override fun onFailedToLoad(error: LoadAdError?) { answers[i]++ }
+            override fun onAdLoaded() { answers[i]++ }
+        }
+        manager.fetchAd(waiter(0), 5_000L)
+        manager.fetchAd(waiter(1), 60_000L)
+        manager.fetchAd(waiter(2), 60_000L)
+        assertEquals(1, loads.size)
+
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(6))
+        assertEquals("only the first caller's wait is over", listOf(1, 0, 0), answers.toList())
+        loads[0].onAdFailedToLoad(noFill())
+        waitTenMinutes()
+        assertEquals(listOf(1, 1, 1), answers.toList())
     }
 
     private fun waterfallNoFill() = AdKitAdError(AdKitAdError.ERROR_CODE_NO_FILL, "no fill", "fake")

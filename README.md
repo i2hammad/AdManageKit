@@ -509,7 +509,7 @@ If you wrote `onAdFailedToLoad: (com.google.android.gms.ads.LoadAdError?) -> Uni
 - Call `MobileAds.initialize()` once at app startup if you haven't already — see [Next-Gen GMA SDK](#next-gen-gma-sdk). AdManageKit doesn't do this for you.
 - Bump `compileSdk` to **37+**.
 - If you relied on `BannerAdView`/`BannerAdProvider`'s `pause()`/`resume()` actually pausing ad refresh, that's now a no-op — the Next-Gen SDK's `AdView` doesn't expose it.
-- Google Play Billing 9.1.0 needs no changes if you only use `AppPurchase`/`PurchaseItem`.
+- Google Play Billing 9 needs no changes if you only use `AppPurchase`/`PurchaseItem`.
 
 See [Release Notes v4.2.0](docs/release-notes/RELEASE_NOTES_v4.2.0.md) for the full technical writeup.
 

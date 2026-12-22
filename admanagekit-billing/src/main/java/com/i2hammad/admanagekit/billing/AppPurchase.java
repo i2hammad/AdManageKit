@@ -2,7 +2,10 @@ package com.i2hammad.admanagekit.billing;
 
 import android.app.Activity;
 import android.app.Application;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -20,6 +23,7 @@ import com.android.billingclient.api.BillingFlowParams;
 import com.android.billingclient.api.BillingResult;
 import com.android.billingclient.api.ConsumeParams;
 import com.android.billingclient.api.ConsumeResponseListener;
+import com.android.billingclient.api.GetBillingConfigParams;
 import com.android.billingclient.api.InAppMessageParams;
 import com.android.billingclient.api.InAppMessageResult;
 import com.android.billingclient.api.PendingPurchasesParams;
@@ -30,6 +34,8 @@ import com.android.billingclient.api.PurchasesUpdatedListener;
 import com.android.billingclient.api.QueryProductDetailsParams;
 import com.android.billingclient.api.QueryProductDetailsResult;
 import com.android.billingclient.api.QueryPurchasesParams;
+import com.android.billingclient.api.SubscriptionManagementActionFlowParams;
+import com.android.billingclient.api.SubscriptionManagementActionFlowParams.SubscriptionManagementAction;
 import com.android.billingclient.api.UnfetchedProduct;
 
 import java.text.NumberFormat;
@@ -38,6 +44,9 @@ import java.util.Collections;
 import java.util.Currency;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Set;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -100,6 +109,13 @@ public class AppPurchase {
     private boolean offerPersonalized = false;
 
     private ProductDetailsListener productDetailsListener;
+    private BillingEventListener billingEventListener;
+    /** Purchases waiting for payment, by token. They grant nothing. */
+    private final Map<String, PurchaseResult> pendingPurchases = new ConcurrentHashMap<>();
+    /** Play can report one failed launch both in its return value and to the purchases listener. */
+    private final AtomicBoolean flowErrorReported = new AtomicBoolean(false);
+    private static final int MAX_SUBSCRIPTION_ITEMS = 50;
+    private static final String SUBSCRIPTION_CENTER_URL = "https://play.google.com/store/account/subscriptions";
     // Products Play declined to return details for, keyed by product id, from the
     // most recent query of each type. Cleared per product type on each query.
     private final Map<String, UnfetchedProduct> unfetchedProducts = new ConcurrentHashMap<>();
@@ -108,6 +124,14 @@ public class AppPurchase {
     // Play answers ERROR ("An internal error occurred.") or SERVICE_UNAVAILABLE often enough
     // that a single attempt left a real share of installs with no prices for the whole
     // process, and every purchase then failed with "Billing not initialized".
+    /** A startConnection() call is waiting for its answer; a second one would fail at once. */
+    private final AtomicBoolean isConnecting = new AtomicBoolean(false);
+    private final Runnable setupRetry = this::connectToGooglePlayBilling;
+    /** Tokens this process acknowledged. Purchase objects queried earlier still say otherwise. */
+    private final Set<String> acknowledgedTokens = Collections.synchronizedSet(new HashSet<>());
+    /** Token of the subscription the plan change on screen replaces right away, if any. */
+    private volatile String replacedPurchaseToken;
+
     private static final long[] RETRY_DELAYS_MS = {2_000L, 5_000L, 15_000L};
     // Consecutive failures per product type, and of setup; reset on success and by initBilling.
     private final Map<String, Integer> productQueryFailures = new ConcurrentHashMap<>();
@@ -141,6 +165,8 @@ public class AppPurchase {
             billingClient.endConnection();
             isServiceConnected.set(false);
         }
+        mainHandler.removeCallbacks(setupRetry);
+        isConnecting.set(false);
         initBillingFinishedNotified.set(false);
         setupFailures.set(0);
         productQueryFailures.clear();
@@ -148,7 +174,10 @@ public class AppPurchase {
                 + " inapp=" + inAppProductIdList.size() + " subs=" + subProductIdList.size());
         billingClient = BillingClient.newBuilder(application)
                 .setListener(purchasesUpdatedListener)
-                .enablePendingPurchases(PendingPurchasesParams.newBuilder().enableOneTimeProducts().build())
+                .enablePendingPurchases(PendingPurchasesParams.newBuilder()
+                        .enableOneTimeProducts()
+                        .enablePrepaidPlans()
+                        .build())
                 .enableAutoServiceReconnection()
                 .build();
         connectToGooglePlayBilling();
@@ -168,6 +197,7 @@ public class AppPurchase {
 
     public void setBillingListener(BillingListener billingListener, int timeout) {
         Log.d(Tag, "setBillingListener: timeout " + timeout);
+        cancelInitTimeout(); // it belongs to the previous listener
         this.billingListener = billingListener;
         if (this.isBillingAvailable) {
             Log.d(Tag, "setBillingListener: finish");
@@ -176,6 +206,8 @@ public class AppPurchase {
             this.isBillingInitialized = Boolean.TRUE;
             return;
         }
+        // An earlier failure or timeout used up the flag for its own listener
+        initBillingFinishedNotified.set(false);
         this.handler = new Handler(Looper.getMainLooper());
         Runnable runnable = () -> {
             Log.d(Tag, "setBillingListener: timeout run");
@@ -197,11 +229,20 @@ public class AppPurchase {
     }
 
     public void setBillingListener(BillingListener billingListener) {
+        cancelInitTimeout(); // it belongs to the previous listener
         this.billingListener = billingListener;
         if (this.isBillingAvailable) {
             initBillingFinishedNotified.set(true);
             mainHandler.post(() -> billingListener.onInitBillingFinished(BillingClient.BillingResponseCode.OK));
             this.isBillingInitialized = Boolean.TRUE;
+        } else {
+            initBillingFinishedNotified.set(false);
+        }
+    }
+
+    private void cancelInitTimeout() {
+        if (handler != null && runnable != null) {
+            handler.removeCallbacks(runnable);
         }
     }
 
@@ -213,18 +254,13 @@ public class AppPurchase {
     private void notifyInitBillingFinished(int responseCode) {
         // Only consume the once-flag when there is a listener to deliver to, so a
         // listener registered after an early failure is still served by its timeout.
-        if (billingListener == null) {
+        BillingListener listener = billingListener;
+        if (listener == null) {
             return;
         }
         if (initBillingFinishedNotified.compareAndSet(false, true)) {
-            if (handler != null && runnable != null) {
-                handler.removeCallbacks(runnable);
-            }
-            mainHandler.post(() -> {
-                if (billingListener != null) {
-                    billingListener.onInitBillingFinished(responseCode);
-                }
-            });
+            cancelInitTimeout();
+            mainHandler.post(() -> listener.onInitBillingFinished(responseCode));
         }
     }
 
@@ -450,6 +486,222 @@ public class AppPurchase {
         return true;
     }
 
+    // ==================== Errors, pending purchases, country ====================
+
+    /**
+     * Sets the listener for billing errors with their codes and for pending purchases.
+     *
+     * @param listener the listener, or null to remove it.
+     * @since 4.4.19
+     */
+    public void setBillingEventListener(@Nullable BillingEventListener listener) {
+        this.billingEventListener = listener;
+    }
+
+    /**
+     * Purchases the user started but has not paid for yet. They grant nothing; use this to show
+     * "waiting for payment" instead of offering the product again.
+     *
+     * @return a snapshot, never null.
+     * @since 4.4.19
+     */
+    @NonNull
+    public List<PurchaseResult> getPendingPurchases() {
+        return new ArrayList<>(pendingPurchases.values());
+    }
+
+    /**
+     * Whether a purchase of this product is waiting for payment.
+     *
+     * @since 4.4.19
+     */
+    public boolean hasPendingPurchase(String productId) {
+        for (PurchaseResult pending : pendingPurchases.values()) {
+            if (pending.containsProduct(productId)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Asks Play for the user's billing country, for example to choose which offers or legal
+     * texts to show. Play's rules allow using it only for that, not for tracking.
+     *
+     * @param listener receives the country code, or null if Play is unavailable.
+     * @since 4.4.19
+     */
+    public void getBillingCountry(@NonNull BillingCountryListener listener) {
+        if (!isClientReady()) {
+            Log.e(Tag, "getBillingCountry: billing client not ready");
+            mainHandler.post(() -> listener.onBillingCountry(null));
+            return;
+        }
+        billingClient.getBillingConfigAsync(GetBillingConfigParams.newBuilder().build(), (result, config) -> {
+            boolean ok = result.getResponseCode() == BillingClient.BillingResponseCode.OK && config != null;
+            if (!ok) Log.e(Tag, "getBillingCountry failed: " + result.getDebugMessage());
+            String country = ok ? config.getCountryCode() : null;
+            mainHandler.post(() -> listener.onBillingCountry(country));
+        });
+    }
+
+    /**
+     * Whether the user's Play Store supports a feature.
+     *
+     * @param feature a {@link BillingClient.FeatureType}.
+     * @return false also when billing is not connected.
+     * @since 4.4.19
+     */
+    public boolean isFeatureSupported(@NonNull String feature) {
+        return isClientReady()
+                && billingClient.isFeatureSupported(feature).getResponseCode() == BillingClient.BillingResponseCode.OK;
+    }
+
+    private void reportError(BillingError.Operation operation, BillingResult result, @Nullable String productId) {
+        BillingError error = BillingError.from(operation, result, productId);
+        mainHandler.post(() -> {
+            if (billingEventListener != null) billingEventListener.onBillingError(error);
+        });
+    }
+
+    private void reportFlowError(BillingResult result) {
+        if (flowErrorReported.compareAndSet(false, true)) {
+            reportError(BillingError.Operation.PURCHASE, result, currentProductId);
+        }
+    }
+
+    private PurchaseResult toPendingResult(Purchase purchase, String productType) {
+        PurchaseResult result = PurchaseResult.fromPurchase(purchase);
+        result.setProductType(productType);
+        return result;
+    }
+
+    /** Replaces the pending purchases of one product type with what Play just answered. */
+    private void updatePendingPurchases(List<Purchase> purchases, String productType) {
+        Map<String, PurchaseResult> pending = new HashMap<>();
+        for (Purchase purchase : purchases) {
+            if (purchase.getPurchaseState() == Purchase.PurchaseState.PENDING) {
+                pending.put(purchase.getPurchaseToken(), toPendingResult(purchase, productType));
+            }
+        }
+        for (Map.Entry<String, PurchaseResult> known : pendingPurchases.entrySet()) {
+            if (productType.equals(known.getValue().getProductType()) && !pending.containsKey(known.getKey())) {
+                pendingPurchases.remove(known.getKey());
+            }
+        }
+        pendingPurchases.putAll(pending);
+    }
+
+    // ==================== Managing a subscription ====================
+
+    /**
+     * What the user can do with a subscription without leaving the app, such as cancelling it
+     * or undoing a cancellation. Show a button only for the actions in this set.
+     *
+     * <p>Empty on Play Store versions and devices without support, and for prepaid plans. Offer
+     * {@link #openSubscriptionCenter(Activity, String)} then.
+     *
+     * @since 4.4.19
+     */
+    @NonNull
+    public Set<SubscriptionManagementAction> getSubscriptionActions(String subscriptionId) {
+        PurchaseResult subscription = getSubscription(subscriptionId);
+        return subscription == null
+                ? Collections.<SubscriptionManagementAction>emptySet()
+                : subscription.getAvailableManagementActions();
+    }
+
+    /**
+     * Opens Play's in-app screen for one action on a subscription.
+     *
+     * <p>Falls back to {@link #openSubscriptionCenter(Activity, String)} when Play cannot show
+     * it, so a "Cancel subscription" button always leads somewhere. After a change this class
+     * re-reads the subscription; {@link PurchaseListener#onProductPurchased} is not called,
+     * since nothing new was bought. A cancelled subscription stays active until it expires.
+     *
+     * @param activity       the foreground activity.
+     * @param subscriptionId an owned subscription.
+     * @param action         one of {@link #getSubscriptionActions(String)}.
+     * @param listener       optional outcome. Gets FEATURE_NOT_SUPPORTED on the fallback.
+     * @return false when nothing was opened: the subscription is not owned or the activity is gone.
+     * @since 4.4.19
+     */
+    public boolean manageSubscription(Activity activity, String subscriptionId,
+                                      @NonNull SubscriptionManagementAction action,
+                                      @Nullable ManageSubscriptionListener listener) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            Log.e(Tag, "manageSubscription: invalid activity");
+            return false;
+        }
+        PurchaseResult subscription = getSubscription(subscriptionId);
+        if (subscription == null) {
+            Log.e(Tag, "manageSubscription: not owned: " + subscriptionId);
+            return false;
+        }
+        // With add-ons the action applies to the whole purchase, named by its base item
+        String baseProductId = subscription.getFirstProductId();
+        if (!isClientReady() || !subscription.getAvailableManagementActions().contains(action)) {
+            return openCenterInstead(activity, baseProductId, listener);
+        }
+        SubscriptionManagementActionFlowParams params = SubscriptionManagementActionFlowParams.newBuilder()
+                .setSubscriptionManagementAction(action)
+                .setProductId(baseProductId)
+                .setPurchaseToken(subscription.getPurchaseToken())
+                .build();
+        billingClient.launchSubscriptionManagementActionFlow(activity, params, response -> {
+            int code = response.getBillingResult().getResponseCode();
+            Log.d(Tag, "manageSubscription " + action + ": code " + code);
+            if (code == BillingClient.BillingResponseCode.FEATURE_NOT_SUPPORTED) {
+                mainHandler.post(() -> openCenterInstead(activity, baseProductId, listener));
+                return;
+            }
+            // USER_CANCELED too: Play answers that when what this app knew was out of date
+            updatePurchaseStatus(() -> {
+                if (listener != null) {
+                    mainHandler.post(() -> listener.onManageSubscriptionFinished(code));
+                }
+            });
+        });
+        return true;
+    }
+
+    private boolean openCenterInstead(Activity activity, String productId,
+                                      @Nullable ManageSubscriptionListener listener) {
+        boolean opened = openSubscriptionCenter(activity, productId);
+        if (listener != null) {
+            mainHandler.post(() -> listener.onManageSubscriptionFinished(
+                    BillingClient.BillingResponseCode.FEATURE_NOT_SUPPORTED));
+        }
+        return opened;
+    }
+
+    /**
+     * Opens the Play Store page where the user manages subscriptions. Works on every device
+     * with a Play Store or a browser.
+     *
+     * @param activity       the foreground activity.
+     * @param subscriptionId the subscription to show, or null for the list of all of them.
+     * @return false when it could not be opened.
+     * @since 4.4.19
+     */
+    public boolean openSubscriptionCenter(Activity activity, @Nullable String subscriptionId) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            return false;
+        }
+        Uri uri = Uri.parse(SUBSCRIPTION_CENTER_URL);
+        if (subscriptionId != null && !subscriptionId.isEmpty()) {
+            uri = uri.buildUpon()
+                    .appendQueryParameter("sku", subscriptionId)
+                    .appendQueryParameter("package", activity.getPackageName())
+                    .build();
+        }
+        try {
+            activity.startActivity(new Intent(Intent.ACTION_VIEW, uri));
+            return true;
+        } catch (ActivityNotFoundException e) {
+            Log.e(Tag, "openSubscriptionCenter: nothing can open " + uri);
+            return false;
+        }
+    }
+
     // ==================== Play in-app messaging ====================
 
     /**
@@ -487,10 +739,11 @@ public class AppPurchase {
                     && token != null) {
                 Log.d(Tag, "In-app message recovered a subscription");
                 // The subscription is active again; refresh before telling the app.
-                updatePurchaseStatus();
-                if (listener != null) {
-                    mainHandler.post(() -> listener.onSubscriptionRecovered(token));
-                }
+                updatePurchaseStatus(() -> {
+                    if (listener != null) {
+                        mainHandler.post(() -> listener.onSubscriptionRecovered(token));
+                    }
+                });
             } else {
                 Log.d(Tag, "In-app message: no action needed (code " + responseCode + ")");
                 if (listener != null) {
@@ -521,7 +774,7 @@ public class AppPurchase {
     }
 
     public List<PurchaseResult> getOwnerIdSubs() {
-        return purchaseResultList;
+        return usableSubscriptions();
     }
 
     public List<String> getOwnerIdInapps() {
@@ -585,7 +838,7 @@ public class AppPurchase {
             return true;
         }
         // Check subscriptions
-        for (PurchaseResult result : purchaseResultList) {
+        for (PurchaseResult result : usableSubscriptions()) {
             if (result.getProductId().contains(productId)) {
                 return true;
             }
@@ -611,6 +864,7 @@ public class AppPurchase {
                 (billingResult, list) -> {
                     Log.d(Tag, "verifyPurchased INAPP code: " + billingResult.getResponseCode() + " === size: " + list.size());
                     if (billingResult.getResponseCode() == BillingClient.BillingResponseCode.OK) {
+                        updatePendingPurchases(list, BillingClient.ProductType.INAPP);
                         List<String> ownedInApp = new ArrayList<>();
                         for (Purchase purchase : list) {
                             // Only PURCHASED grants entitlement; PENDING is not paid yet.
@@ -640,10 +894,11 @@ public class AppPurchase {
                 }
         );
         billingClient.queryPurchasesAsync(
-                QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.SUBS).build(),
+                purchasesQuery(BillingClient.ProductType.SUBS),
                 (billingResult, list) -> {
                     Log.d(Tag, "verifyPurchased SUBS code: " + billingResult.getResponseCode() + " === size: " + list.size());
                     if (billingResult.getResponseCode() == BillingClient.BillingResponseCode.OK) {
+                        updatePendingPurchases(list, BillingClient.ProductType.SUBS);
                         List<PurchaseResult> ownedSubs = new ArrayList<>();
                         for (Purchase purchase : list) {
                             if (purchase.getPurchaseState() != Purchase.PurchaseState.PURCHASED) {
@@ -656,7 +911,7 @@ public class AppPurchase {
                                 if (purchase.getProducts().contains(productId)) {
                                     Log.d(Tag, "verifyPurchased SUBS: true");
                                     addOwnedSubscription(ownedSubs, toSubsPurchaseResult(purchase), productId);
-                                    idPurchased = productId;
+                                    if (!purchase.isSuspended()) idPurchased = productId;
                                 }
                             }
                         }
@@ -686,11 +941,35 @@ public class AppPurchase {
         billingClient.acknowledgePurchase(acknowledgePurchaseParams, billingResult -> {
             if (billingResult.getResponseCode() == BillingClient.BillingResponseCode.OK) {
                 Log.d(Tag, "Restored purchase acknowledged: " + purchase.getProducts());
+                acknowledgedTokens.add(purchase.getPurchaseToken());
+                // Without this the stored entry reads as EXPIRED until the next query
+                PurchaseResult stored = findSubscriptionByToken(purchase.getPurchaseToken());
+                if (stored != null) stored.setAcknowledged(true);
             } else {
                 // Retried automatically on the next verify/refresh cycle.
                 Log.e(Tag, "Failed to acknowledge restored purchase: " + billingResult.getDebugMessage());
             }
         });
+    }
+
+    /** Play leaves subscriptions in account hold out of the answer unless asked for them. */
+    private static QueryPurchasesParams purchasesQuery(String productType) {
+        QueryPurchasesParams.Builder params = QueryPurchasesParams.newBuilder().setProductType(productType);
+        if (BillingClient.ProductType.SUBS.equals(productType)) {
+            params.includeSuspendedSubscriptions(true);
+        }
+        return params.build();
+    }
+
+    /** Owned subscriptions the user may use now, so without those in account hold. */
+    private List<PurchaseResult> usableSubscriptions() {
+        List<PurchaseResult> usable = new ArrayList<>();
+        for (PurchaseResult result : purchaseResultList) {
+            if (!result.isSuspended()) {
+                usable.add(result);
+            }
+        }
+        return usable;
     }
 
     private PurchaseResult toSubsPurchaseResult(Purchase purchase) {
@@ -700,12 +979,20 @@ public class AppPurchase {
         PurchaseResult purchaseResult = PurchaseResult.fromPurchase(purchase);
         // Required for isSubscription()/getSubscriptionState() to report correctly.
         purchaseResult.setProductType(BillingClient.ProductType.SUBS);
+        if (acknowledgedTokens.contains(purchase.getPurchaseToken())) {
+            purchaseResult.setAcknowledged(true);
+        }
         return purchaseResult;
     }
 
     private void addOwnedSubscription(List<PurchaseResult> ownedSubs, PurchaseResult purchaseResult, String id) {
         for (PurchaseResult next : ownedSubs) {
             if (next.getProductId().contains(id)) {
+                // Resubscribing leaves the held subscription next to the new one
+                if (next.isSuspended() && !purchaseResult.isSuspended()) {
+                    ownedSubs.remove(next);
+                    break;
+                }
                 return;
             }
         }
@@ -721,9 +1008,27 @@ public class AppPurchase {
     }
 
     private void applyOwnedSubs(List<PurchaseResult> ownedSubs) {
+        for (PurchaseResult fresh : ownedSubs) {
+            // Play does not send the expiry; keep the one the app's server verified. Once it
+            // has passed it is no longer known: the subscription may have renewed.
+            PurchaseResult known = findSubscriptionByToken(fresh.getPurchaseToken());
+            if (known != null && known.getExpiryTime() > System.currentTimeMillis()) {
+                fresh.setExpiryTime(known.getExpiryTime());
+            }
+        }
         purchaseResultList.clear();
         purchaseResultList.addAll(ownedSubs);
         recomputePurchasedState();
+    }
+
+    @Nullable
+    private PurchaseResult findSubscriptionByToken(String purchaseToken) {
+        for (PurchaseResult result : purchaseResultList) {
+            if (purchaseToken != null && purchaseToken.equals(result.getPurchaseToken())) {
+                return result;
+            }
+        }
+        return null;
     }
 
     private void recomputePurchasedState() {
@@ -751,8 +1056,14 @@ public class AppPurchase {
     }
 
     public void updatePurchaseStatus() {
+        updatePurchaseStatus(null);
+    }
+
+    /** @param onDone runs once both purchase queries are answered, or at once if they cannot run. */
+    private void updatePurchaseStatus(@Nullable Runnable onDone) {
         if (!isClientReady()) {
             Log.e(Tag, "Billing client not connected. Cannot update purchase status.");
+            if (onDone != null) onDone.run();
             return;
         }
         AtomicInteger pendingQueries = new AtomicInteger(2);
@@ -760,6 +1071,7 @@ public class AppPurchase {
                 QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.INAPP).build(),
                 (billingResult, list) -> {
                     if (billingResult.getResponseCode() == BillingClient.BillingResponseCode.OK) {
+                        updatePendingPurchases(list, BillingClient.ProductType.INAPP);
                         List<String> ownedInApp = new ArrayList<>();
                         for (Purchase purchase : list) {
                             if (purchase.getPurchaseState() != Purchase.PurchaseState.PURCHASED) {
@@ -781,13 +1093,15 @@ public class AppPurchase {
                     }
                     if (pendingQueries.decrementAndGet() == 0) {
                         notifyUpdateFinished();
+                        if (onDone != null) onDone.run();
                     }
                 }
         );
         billingClient.queryPurchasesAsync(
-                QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.SUBS).build(),
+                purchasesQuery(BillingClient.ProductType.SUBS),
                 (billingResult, list) -> {
                     if (billingResult.getResponseCode() == BillingClient.BillingResponseCode.OK) {
+                        updatePendingPurchases(list, BillingClient.ProductType.SUBS);
                         List<PurchaseResult> ownedSubs = new ArrayList<>();
                         for (Purchase purchase : list) {
                             if (purchase.getPurchaseState() != Purchase.PurchaseState.PURCHASED) {
@@ -797,7 +1111,7 @@ public class AppPurchase {
                             for (String productId : subProductIdList) {
                                 if (purchase.getProducts().contains(productId)) {
                                     addOwnedSubscription(ownedSubs, toSubsPurchaseResult(purchase), productId);
-                                    idPurchased = productId;
+                                    if (!purchase.isSuspended()) idPurchased = productId;
                                 }
                             }
                         }
@@ -805,6 +1119,7 @@ public class AppPurchase {
                     }
                     if (pendingQueries.decrementAndGet() == 0) {
                         notifyUpdateFinished();
+                        if (onDone != null) onDone.run();
                     }
                 }
         );
@@ -903,7 +1218,8 @@ public class AppPurchase {
                         TYPE_IAP.PURCHASE,
                         productDetails,
                         activity,
-                        purchaseListener
+                        purchaseListener,
+                        productId
                 ).show();
             }
             return "Debug purchase simulated";
@@ -942,7 +1258,7 @@ public class AppPurchase {
                 }
             }
         }
-        return launchFlow(activity, productDetails, resolvedToken, null);
+        return launchFlow(activity, Collections.singletonList(productParams(productDetails, resolvedToken)), null);
     }
 
     /**
@@ -1009,7 +1325,8 @@ public class AppPurchase {
                         TYPE_IAP.SUBSCRIPTION,
                         productDetails,
                         activity,
-                        purchaseListener
+                        purchaseListener,
+                        subsId
                 ).show();
             }
             return "Debug subscription simulated";
@@ -1036,7 +1353,7 @@ public class AppPurchase {
         }
         this.currentProductId = subsId;
         this.currentTypeIAP = TYPE_IAP.SUBSCRIPTION;
-        return launchFlow(activity, productDetails, resolvedToken, null);
+        return launchFlow(activity, Collections.singletonList(productParams(productDetails, resolvedToken)), null);
     }
 
     /**
@@ -1052,29 +1369,139 @@ public class AppPurchase {
     }
 
     /**
+     * Subscribes to a base subscription together with add-ons, paid as one purchase.
+     *
+     * <p>Play's rules, checked here where possible: every product appears once, all offers are
+     * auto-renewing with the same billing period, and there are at most 50. Play does not offer
+     * this in South Korea.
+     *
+     * <p>{@link PurchaseListener#onProductPurchased} is called once for the purchase; its JSON
+     * lists every product. {@link #isSubscribed(String)} is true for each of them.
+     *
+     * @param activity the launching activity.
+     * @param base     the main subscription.
+     * @param addOns   the subscriptions added to it.
+     * @return a human-readable result string; {@code "Billing flow started"} on success.
+     * @since 4.4.19
+     */
+    public String subscribeWithAddOns(Activity activity, @NonNull OfferInfo base, @NonNull List<OfferInfo> addOns) {
+        List<OfferInfo> offers = new ArrayList<>();
+        offers.add(base);
+        offers.addAll(addOns);
+        if (offers.size() > MAX_SUBSCRIPTION_ITEMS) {
+            return rejectFlow("Too many products");
+        }
+        List<String> productIds = new ArrayList<>();
+        List<String> offerTokens = new ArrayList<>();
+        for (OfferInfo offer : offers) {
+            if (offer.isPrepaid()) {
+                return rejectFlow("Prepaid plans cannot be combined");
+            }
+            if (base.getBillingPeriod() == null || !base.getBillingPeriod().equals(offer.getBillingPeriod())) {
+                return rejectFlow("Billing periods differ");
+            }
+            productIds.add(offer.getProductId());
+            offerTokens.add(offer.getOfferToken());
+        }
+        return launchTogether(activity, subProductDetailsMap, productIds, offerTokens, TYPE_IAP.SUBSCRIPTION);
+    }
+
+    /**
+     * Buys several one-time products as one purchase.
+     *
+     * <p>Play does not allow rentals or pre-orders in a bundle, and refunds only the whole
+     * purchase. Do not bundle consumables with permanent products: consuming one consumes the
+     * purchase, and with it every product in it.
+     *
+     * @param activity the launching activity.
+     * @param offers   offers of different products, from {@link #getOneTimeOffers(String)}.
+     * @return a human-readable result string; {@code "Billing flow started"} on success.
+     * @since 4.4.19
+     */
+    public String purchaseTogether(Activity activity, @NonNull List<OneTimeOfferInfo> offers) {
+        List<String> productIds = new ArrayList<>();
+        List<String> offerTokens = new ArrayList<>();
+        int consumables = 0;
+        for (OneTimeOfferInfo offer : offers) {
+            if (offer.isRental() || offer.isPreorder()) {
+                return rejectFlow("Rentals and pre-orders cannot be combined");
+            }
+            if (isProductConsumable(offer.getProductId())) consumables++;
+            productIds.add(offer.getProductId());
+            offerTokens.add(offer.getOfferToken());
+        }
+        if (consumables != 0 && consumables != offers.size()) {
+            return rejectFlow("Consumable and permanent products cannot be combined");
+        }
+        return launchTogether(activity, inAppProductDetailsMap, productIds, offerTokens, TYPE_IAP.PURCHASE);
+    }
+
+    private String rejectFlow(String message) {
+        Log.e(Tag, message);
+        notifyListener(message);
+        return message;
+    }
+
+    private String launchTogether(Activity activity, Map<String, ProductDetails> detailsMap,
+                                  List<String> productIds, List<String> offerTokens, int typeIap) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            return rejectFlow("Invalid activity");
+        }
+        if (productIds.isEmpty()) {
+            return rejectFlow("No products to buy");
+        }
+        if (new HashSet<>(productIds).size() != productIds.size()) {
+            return rejectFlow("Each product can be added once");
+        }
+        if (debugMode) {
+            new PurchaseDevBottomSheet(typeIap, detailsMap.get(productIds.get(0)), activity, purchaseListener,
+                    productIds.get(0)).show();
+            return "Debug purchase simulated";
+        }
+        List<BillingFlowParams.ProductDetailsParams> products = new ArrayList<>();
+        for (int i = 0; i < productIds.size(); i++) {
+            ProductDetails details = detailsMap.get(productIds.get(i));
+            if (details == null) {
+                return rejectFlow("Product not found");
+            }
+            products.add(productParams(details, offerTokens.get(i)));
+        }
+        if (!isClientReady()) {
+            return rejectFlow("Billing client not ready");
+        }
+        this.currentProductId = productIds.get(0);
+        this.currentTypeIAP = typeIap;
+        return launchFlow(activity, products, null);
+    }
+
+    private static BillingFlowParams.ProductDetailsParams productParams(ProductDetails details,
+                                                                        @Nullable String offerToken) {
+        BillingFlowParams.ProductDetailsParams.Builder params =
+                BillingFlowParams.ProductDetailsParams.newBuilder().setProductDetails(details);
+        // One-time products without a configured offer have no token; setting an
+        // empty one is rejected by the billing library.
+        if (offerToken != null && !offerToken.isEmpty()) {
+            params.setOfferToken(offerToken);
+        }
+        return params.build();
+    }
+
+    /**
      * Builds and launches a billing flow, applying the fraud-prevention
      * identifiers and the personalized-offer flag configured on this instance.
      *
      * <p>Every purchase path in this class funnels through here so those settings
      * can never be applied inconsistently.
      *
+     * @param products     what to buy; the first one is the base item.
      * @param updateParams subscription upgrade/downgrade params, or null for a
      *                     plain purchase.
      */
     private String launchFlow(Activity activity,
-                              ProductDetails productDetails,
-                              String offerToken,
+                              List<BillingFlowParams.ProductDetailsParams> products,
                               @Nullable BillingFlowParams.SubscriptionUpdateParams updateParams) {
-        BillingFlowParams.ProductDetailsParams.Builder productParams =
-                BillingFlowParams.ProductDetailsParams.newBuilder()
-                        .setProductDetails(productDetails);
-        // One-time products without a configured offer have no token; setting an
-        // empty one is rejected by the billing library.
-        if (offerToken != null && !offerToken.isEmpty()) {
-            productParams.setOfferToken(offerToken);
-        }
         BillingFlowParams.Builder flowParams = BillingFlowParams.newBuilder()
-                .setProductDetailsParamsList(Collections.singletonList(productParams.build()));
+                .setProductDetailsParamsList(products);
         if (obfuscatedAccountId != null && !obfuscatedAccountId.isEmpty()) {
             flowParams.setObfuscatedAccountId(obfuscatedAccountId);
         }
@@ -1087,7 +1514,13 @@ public class AppPurchase {
         if (updateParams != null) {
             flowParams.setSubscriptionUpdateParams(updateParams);
         }
+        if (updateParams == null) replacedPurchaseToken = null;
+        flowErrorReported.set(false);
         BillingResult result = billingClient.launchBillingFlow(activity, flowParams.build());
+        if (result.getResponseCode() != BillingClient.BillingResponseCode.OK
+                && result.getResponseCode() != BillingClient.BillingResponseCode.USER_CANCELED) {
+            reportFlowError(result);
+        }
         return handleBillingResult(result);
     }
 
@@ -1165,7 +1598,11 @@ public class AppPurchase {
                 .build();
 
         Log.d(Tag, "Updating subscription from token: " + oldPurchaseToken + " to: " + newSubsId);
-        return launchFlow(activity, productDetails, resolvedToken, updateParams);
+        this.currentProductId = newSubsId;
+        this.currentTypeIAP = TYPE_IAP.SUBSCRIPTION;
+        // A deferred change keeps the current plan until it renews
+        replacedPurchaseToken = replacementMode == SubscriptionReplacementMode.DEFERRED ? null : oldPurchaseToken;
+        return launchFlow(activity, Collections.singletonList(productParams(productDetails, resolvedToken)), updateParams);
     }
 
     /**
@@ -1231,10 +1668,8 @@ public class AppPurchase {
      */
     @Nullable
     private PurchaseResult getFirstActiveSubscription() {
-        if (purchaseResultList.isEmpty()) {
-            return null;
-        }
-        return purchaseResultList.get(0);
+        List<PurchaseResult> usable = usableSubscriptions();
+        return usable.isEmpty() ? null : usable.get(0);
     }
 
     /**
@@ -1377,7 +1812,9 @@ public class AppPurchase {
                 (billingResult, list) -> {
                     if (billingResult.getResponseCode() == BillingClient.BillingResponseCode.OK && list != null) {
                         for (Purchase purchase : list) {
-                            if (purchase.getProducts().contains(productId)) {
+                            // Play refuses to consume what is not paid yet
+                            if (purchase.getPurchaseState() == Purchase.PurchaseState.PURCHASED
+                                    && purchase.getProducts().contains(productId)) {
                                 ConsumeParams consumeParams = ConsumeParams.newBuilder()
                                         .setPurchaseToken(purchase.getPurchaseToken())
                                         .build();
@@ -1387,14 +1824,18 @@ public class AppPurchase {
                                         // Notify listener about consumption
                                         notifyPurchaseHistoryEvent(purchase, productId, true);
                                         // Remove from owned list
-                                        stringList.remove(productId);
+                                        stringList.removeAll(purchase.getProducts());
                                         verifyPurchased(false);
                                     } else {
                                         Log.e(Tag, "Failed to consume purchase: " + consumeResult.getDebugMessage());
+                                        reportError(BillingError.Operation.CONSUME, consumeResult, productId);
                                     }
                                 });
                             }
                         }
+                    } else {
+                        Log.e(Tag, "Cannot consume " + productId + ": " + billingResult.getDebugMessage());
+                        reportError(BillingError.Operation.CONSUME, billingResult, productId);
                     }
                 }
         );
@@ -1424,10 +1865,11 @@ public class AppPurchase {
             return;
         }
         billingClient.queryPurchasesAsync(
-                QueryPurchasesParams.newBuilder().setProductType(productType).build(),
+                purchasesQuery(productType),
                 (billingResult, purchases) -> {
                     if (billingResult.getResponseCode() == BillingClient.BillingResponseCode.OK) {
                         Log.d(Tag, "Purchases refreshed: " + purchases.size() + " for " + productType);
+                        updatePendingPurchases(purchases, productType);
                         List<String> ownedInApp = new ArrayList<>();
                         List<PurchaseResult> ownedSubs = new ArrayList<>();
                         for (Purchase purchase : purchases) {
@@ -1485,7 +1927,7 @@ public class AppPurchase {
      * @return true if user has any active subscription, false otherwise.
      */
     public boolean isSubscribed() {
-        return !purchaseResultList.isEmpty();
+        return !usableSubscriptions().isEmpty();
     }
 
     /**
@@ -1495,7 +1937,7 @@ public class AppPurchase {
      * @return true if the subscription is active, false otherwise.
      */
     public boolean isSubscribed(String subscriptionId) {
-        for (PurchaseResult result : purchaseResultList) {
+        for (PurchaseResult result : usableSubscriptions()) {
             if (result.getProductId().contains(subscriptionId)) {
                 return true;
             }
@@ -1524,7 +1966,7 @@ public class AppPurchase {
      * @return List of subscription PurchaseResults.
      */
     public List<PurchaseResult> getActiveSubscriptions() {
-        return new ArrayList<>(purchaseResultList);
+        return usableSubscriptions();
     }
 
     /**
@@ -1533,7 +1975,7 @@ public class AppPurchase {
      * @return true if user has a cancelled subscription.
      */
     public boolean hasSubscriptionCancelled() {
-        for (PurchaseResult result : purchaseResultList) {
+        for (PurchaseResult result : usableSubscriptions()) {
             if (!result.isAutoRenewing()) {
                 return true;
             }
@@ -1550,7 +1992,7 @@ public class AppPurchase {
         if (purchaseResultList.isEmpty()) {
             return false;
         }
-        for (PurchaseResult result : purchaseResultList) {
+        for (PurchaseResult result : usableSubscriptions()) {
             if (!result.isAutoRenewing()) {
                 return false;
             }
@@ -1616,8 +2058,12 @@ public class AppPurchase {
                     @Override
                     public void onVerified(@NonNull SubscriptionVerificationCallback.SubscriptionDetails details) {
                         // Update the PurchaseResult with expiry time
-                        subscription.setExpiryTime(details.getExpiryTimeMillis());
-                        subscription.setAutoRenewing(details.isAutoRenewing());
+                        applyVerifiedDetails(subscription, details);
+                        // A refresh during verification replaces the stored entry
+                        PurchaseResult current = findSubscriptionByToken(purchaseToken);
+                        if (current != null && current != subscription) {
+                            applyVerifiedDetails(current, details);
+                        }
 
                         Log.d(Tag, "Subscription verified: " + subscriptionId +
                                 ", expiry: " + subscription.getExpiryTimeFormatted());
@@ -1636,6 +2082,15 @@ public class AppPurchase {
                     }
                 }
         );
+    }
+
+    private static void applyVerifiedDetails(PurchaseResult result,
+                                             SubscriptionVerificationCallback.SubscriptionDetails details) {
+        result.setExpiryTime(details.getExpiryTimeMillis());
+        // Left out by a callback that only reports the expiry; Play's own value stands then
+        if (details.isAutoRenewingSet()) {
+            result.setAutoRenewing(details.isAutoRenewing());
+        }
     }
 
     /**
@@ -2480,7 +2935,15 @@ public class AppPurchase {
         }
         try {
             NumberFormat format = NumberFormat.getCurrencyInstance();
-            format.setCurrency(Currency.getInstance(currencyCode));
+            Currency currency = Currency.getInstance(currencyCode);
+            format.setCurrency(currency);
+            // setCurrency() keeps the decimals of the device's own currency: $4.16 would read
+            // "$4" on a Japanese phone.
+            int decimals = currency.getDefaultFractionDigits();
+            if (decimals >= 0) {
+                format.setMinimumFractionDigits(decimals);
+                format.setMaximumFractionDigits(decimals);
+            }
             return format.format(priceMicros / 1_000_000.0);
         } catch (IllegalArgumentException e) {
             // Unknown/unsupported ISO-4217 code — better an empty price than a crash.
@@ -2616,6 +3079,14 @@ public class AppPurchase {
         }
 
         if (isSubs) {
+            // The replaced plan is no longer owned; left in, it would also be the one the
+            // next plan change tries to replace.
+            String replacedToken = replacedPurchaseToken;
+            replacedPurchaseToken = null;
+            if (replacedToken != null && !replacedToken.equals(purchase.getPurchaseToken())) {
+                PurchaseResult replaced = findSubscriptionByToken(replacedToken);
+                if (replaced != null) purchaseResultList.remove(replaced);
+            }
             isPurchased = true;
             handlePurchase(toSubsPurchaseResult(purchase), productId);
         } else {
@@ -2629,9 +3100,37 @@ public class AppPurchase {
         }
     }
 
+    /** Grants the purchase, then tells the app, so isPurchased() is already right in its callbacks. */
+    private void completePurchase(Purchase purchase, String productId) {
+        applyEntitlements(purchase, productId);
+        mainHandler.post(() -> {
+            if (purchaseListener != null) {
+                purchaseListener.onProductPurchased(purchase.getOrderId(), purchase.getOriginalJson());
+            }
+        });
+        // Restored/already-acknowledged purchases are history events too
+        for (String id : productsOf(purchase, productId)) {
+            notifyPurchaseHistoryEvent(purchase, id, false);
+        }
+    }
+
+    /** One purchase can hold several products: add-ons or a bundle. */
+    private static List<String> productsOf(Purchase purchase, String fallback) {
+        List<String> products = purchase.getProducts();
+        return products == null || products.isEmpty() ? Collections.singletonList(fallback) : products;
+    }
+
+    private void applyEntitlements(Purchase purchase, String productId) {
+        idPurchased = productId;
+        for (String id : productsOf(purchase, productId)) {
+            applyPurchasedEntitlement(purchase, id);
+        }
+    }
+
     public void handlePurchase(Purchase purchase) {
         String productId = purchase.getProducts() != null && !purchase.getProducts().isEmpty() ? purchase.getProducts().get(0) : "Unknown Product";
         if (purchase.getPurchaseState() == Purchase.PurchaseState.PURCHASED) {
+            pendingPurchases.remove(purchase.getPurchaseToken());
             if (!purchase.isAcknowledged()) {
                 AcknowledgePurchaseParams acknowledgePurchaseParams = AcknowledgePurchaseParams.newBuilder()
                         .setPurchaseToken(purchase.getPurchaseToken())
@@ -2641,45 +3140,31 @@ public class AppPurchase {
                     public void onAcknowledgePurchaseResponse(@NonNull BillingResult billingResult) {
                         if (billingResult.getResponseCode() == BillingClient.BillingResponseCode.OK) {
                             Log.d(Tag, "Purchase acknowledged successfully for product: " + productId);
-                            if (purchaseListener != null) {
-                                mainHandler.post(() -> {
-                                    if (purchaseListener != null) {
-                                        purchaseListener.onProductPurchased(purchase.getOrderId(), purchase.getOriginalJson());
-                                    }
-                                });
-                            }
-                            idPurchased = productId;
-
-                            // Notify history listener about new purchase
-                            notifyPurchaseHistoryEvent(purchase, productId, false);
-
-                            applyPurchasedEntitlement(purchase, productId);
+                            acknowledgedTokens.add(purchase.getPurchaseToken());
+                            completePurchase(purchase, productId);
                         } else {
                             Log.e(Tag, "Failed to acknowledge purchase: " + billingResult.getDebugMessage());
+                            // The user has paid, so grant it as the restore paths do. The query
+                            // acknowledges again; Play refunds after 3 days without one.
+                            applyEntitlements(purchase, productId);
+                            reportError(BillingError.Operation.ACKNOWLEDGE, billingResult, productId);
                             notifyListener("Failed to acknowledge purchase: " + billingResult.getDebugMessage());
+                            mainHandler.postDelayed(() -> verifyPurchased(false), RETRY_DELAYS_MS[0]);
                         }
                     }
                 });
             } else {
                 Log.d(Tag, "Purchase already acknowledged for product: " + productId);
-                if (purchaseListener != null) {
-                    mainHandler.post(() -> {
-                        if (purchaseListener != null) {
-                            purchaseListener.onProductPurchased(purchase.getOrderId(), purchase.getOriginalJson());
-                        }
-                    });
-                }
-                idPurchased = productId;
-
-                // Restored/already-acknowledged purchases are history events too - this
-                // branch previously skipped reporting them, so a reinstall or a purchase
-                // acknowledged elsewhere never reached the history listener.
-                notifyPurchaseHistoryEvent(purchase, productId, false);
-
-                applyPurchasedEntitlement(purchase, productId);
+                completePurchase(purchase, productId);
             }
         } else if (purchase.getPurchaseState() == Purchase.PurchaseState.PENDING) {
             Log.d(Tag, "Purchase is pending for product: " + productId);
+            PurchaseResult pending = toPendingResult(purchase, subProductIdList.contains(productId)
+                    ? BillingClient.ProductType.SUBS : BillingClient.ProductType.INAPP);
+            pendingPurchases.put(purchase.getPurchaseToken(), pending);
+            mainHandler.post(() -> {
+                if (billingEventListener != null) billingEventListener.onPurchasePending(pending);
+            });
             notifyListener("Purchase pending for product: " + productId);
         } else {
             Log.d(Tag, "Purchase state unhandled: " + purchase.getPurchaseState() + " for product: " + productId);
@@ -2701,9 +3186,13 @@ public class AppPurchase {
             }
             if (isConsumed) {
                 result.markAsConsumed();
-                purchaseHistoryListener.onPurchaseConsumed(productId, result);
+                mainHandler.post(() -> {
+                    if (purchaseHistoryListener != null) purchaseHistoryListener.onPurchaseConsumed(productId, result);
+                });
             } else {
-                purchaseHistoryListener.onNewPurchase(productId, result);
+                mainHandler.post(() -> {
+                    if (purchaseHistoryListener != null) purchaseHistoryListener.onNewPurchase(productId, result);
+                });
             }
         }
     }
@@ -2718,10 +3207,13 @@ public class AppPurchase {
         // isClientReady() guard therefore skipped startConnection() on every fresh client: setup
         // never began, neither callback branch ever fired, isBillingAvailable stayed false and
         // billing was dead for the life of the process with no error anywhere to show for it.
-        if (billingClient != null && !isServiceConnected.get()) {
+        // Play answers a second startConnection() during setup with DEVELOPER_ERROR, which would
+        // report a failed init while the first one is still about to succeed.
+        if (billingClient != null && !isServiceConnected.get() && isConnecting.compareAndSet(false, true)) {
             billingClient.startConnection(new BillingClientStateListener() {
                 @Override
                 public void onBillingSetupFinished(@NonNull BillingResult billingResult) {
+                    isConnecting.set(false);
                     Log.d(Tag, "onBillingSetupFinished: code=" + billingResult.getResponseCode()
                             + " debug=" + billingResult.getDebugMessage());
                     if (billingResult.getResponseCode() == BillingClient.BillingResponseCode.OK) {
@@ -2750,7 +3242,7 @@ public class AppPurchase {
                         int attempt = setupFailures.getAndIncrement();
                         if (isRetryable(billingResult.getResponseCode()) && attempt < RETRY_DELAYS_MS.length) {
                             Log.w(Tag, "Retrying billing setup in " + RETRY_DELAYS_MS[attempt] + "ms");
-                            mainHandler.postDelayed(AppPurchase.this::connectToGooglePlayBilling,
+                            mainHandler.postDelayed(setupRetry,
                                     RETRY_DELAYS_MS[attempt]);
                         }
                     }
@@ -2759,6 +3251,7 @@ public class AppPurchase {
                 @Override
                 public void onBillingServiceDisconnected() {
                     Log.d(Tag, "onBillingServiceDisconnected");
+                    isConnecting.set(false);
                     isServiceConnected.set(false);
                     // isBillingAvailable is deliberately left set: the client was set up
                     // successfully and enableAutoServiceReconnection() restores the
@@ -2850,10 +3343,11 @@ public class AppPurchase {
                 if (billingResult.getResponseCode() == BillingClient.BillingResponseCode.OK) {
                     productQueryFailures.remove(productType);
                     List<ProductDetails> productDetailsList = queryProductDetailsResult.getProductDetailsList();
-                    if (productType.equals(BillingClient.ProductType.INAPP)) {
-                        inAppProductDetailsMap.clear();
-                    } else {
-                        subProductDetailsMap.clear();
+                    // Only what was asked for: a query for some products must not drop the others
+                    Map<String, ProductDetails> loaded = productType.equals(BillingClient.ProductType.INAPP)
+                            ? inAppProductDetailsMap : subProductDetailsMap;
+                    for (String productId : productIds) {
+                        loaded.remove(productId);
                     }
                     for (ProductDetails productDetails : productDetailsList) {
                         productDetailsMap.put(productDetails.getProductId(), productDetails);
@@ -2898,10 +3392,19 @@ public class AppPurchase {
         @Override
         public void onPurchasesUpdated(@NonNull BillingResult billingResult, List<Purchase> list) {
             Log.e(Tag, "onPurchasesUpdated code: " + billingResult.getResponseCode());
-            if (billingResult.getResponseCode() == BillingClient.BillingResponseCode.OK && list != null) {
+            if (billingResult.getResponseCode() == BillingClient.BillingResponseCode.OK && list != null && !list.isEmpty()) {
+                boolean changed = false;
                 for (Purchase purchase : list) {
-                    handlePurchase(purchase);
+                    if (isKnownSubscription(purchase)) {
+                        changed = true;
+                    } else {
+                        handlePurchase(purchase);
+                    }
                 }
+                if (changed) updatePurchaseStatus();
+            } else if (billingResult.getResponseCode() == BillingClient.BillingResponseCode.OK) {
+                // Something changed, without saying what
+                updatePurchaseStatus();
             } else if (billingResult.getResponseCode() == BillingClient.BillingResponseCode.USER_CANCELED) {
                 if (purchaseListener != null) {
                     mainHandler.post(() -> {
@@ -2913,10 +3416,25 @@ public class AppPurchase {
                 Log.d(Tag, "onPurchasesUpdated: USER_CANCELED");
             } else {
                 Log.d(Tag, "onPurchasesUpdated: Unexpected response: " + billingResult.getDebugMessage());
+                if (billingResult.getResponseCode() == BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED) {
+                    // The local state is behind Play's; without this the owner keeps seeing ads
+                    verifyPurchased(false);
+                }
+                reportFlowError(billingResult);
                 notifyListener("Purchase error: " + billingResult.getDebugMessage());
             }
         }
     };
+
+    /**
+     * Cancelling or restoring a subscription, here or on another device, sends its purchase
+     * again with the same token. That is a change of state, not something newly bought.
+     */
+    private boolean isKnownSubscription(Purchase purchase) {
+        return purchase.getPurchaseState() == Purchase.PurchaseState.PURCHASED
+                && purchase.isAcknowledged()
+                && findSubscriptionByToken(purchase.getPurchaseToken()) != null;
+    }
 
     private void addItemsToList(List<PurchaseItem> purchaseItems) {
         inAppProductIdList.clear();

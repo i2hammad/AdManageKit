@@ -67,8 +67,8 @@ class YandexNativeProvider : NativeAdProvider {
                     Log.d(TAG, "Native ad loaded after destroy, discarding: $adUnitId")
                     return
                 }
-                // Detach the previous ad's listener before replacing it
-                currentNativeAd?.setNativeAdEventListener(null)
+                // The previous ad keeps its listener: this provider serves every view in the
+                // chain, so that ad may still be on screen
                 currentNativeAd = nativeAd
 
                 nativeAd.setNativeAdEventListener(object : NativeAdEventListener {

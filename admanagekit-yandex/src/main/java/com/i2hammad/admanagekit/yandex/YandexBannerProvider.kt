@@ -101,6 +101,10 @@ class YandexBannerProvider(
         bannerView.loadAd(AdRequest.Builder(adUnitId).build())
     }
 
+    override fun releaseBanner(bannerView: View) {
+        (bannerView as? BannerAdView)?.destroy()
+    }
+
     override fun pause() {
         // Yandex BannerAdView doesn't have explicit pause/resume
     }

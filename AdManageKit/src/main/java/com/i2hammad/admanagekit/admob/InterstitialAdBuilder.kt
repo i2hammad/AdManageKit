@@ -471,7 +471,10 @@ class InterstitialAdBuilder private constructor(private val activity: Activity) 
         if (waitForLoading) {
             if (debugMode) android.util.Log.d("InterstitialBuilder", "WAIT_FOR_LOADING: Using smart wait behavior")
             val effectiveTimeout = timeoutMs ?: AdManageKitConfig.defaultAdTimeout.inWholeMilliseconds
-            adManager.showOrWaitForAd(activity, showCallback, effectiveTimeout, showLoadingDialog)
+            adManager.showOrWaitForAd(
+                activity, showCallback, effectiveTimeout, showLoadingDialog,
+                autoReload ?: AdManageKitConfig.interstitialAutoReload, fallbackAdUnits
+            )
             return
         }
 
@@ -533,10 +536,13 @@ class InterstitialAdBuilder private constructor(private val activity: Activity) 
     private fun showWithDialog(callback: AdManagerCallback, onComplete: () -> Unit) {
         if (debugMode) android.util.Log.d("InterstitialBuilder", "Showing ad with loading dialog (force fetch)")
 
-        // Ad unit already set in adUnit() - just call forceShowInterstitialAlways
-        AdManager.getInstance().forceShowInterstitialAlways(
-            activity,
-            callback
+        AdManager.getInstance().forceShowInterstitialWithOptions(
+            activity = activity,
+            callback = callback,
+            adUnitId = primaryAdUnit!!,
+            fallbackAdUnitIds = fallbackAdUnits,
+            timeoutMillis = timeoutMs ?: AdManageKitConfig.defaultAdTimeout.inWholeMilliseconds,
+            autoReload = autoReload ?: AdManageKitConfig.interstitialAutoReload
         )
     }
 
@@ -604,8 +610,7 @@ class InterstitialAdBuilder private constructor(private val activity: Activity) 
             currentUnit,
             object : AdLoadCallback<InterstitialAd> {
                 override fun onAdLoaded(ad: InterstitialAd) {
-                    // Ad loaded successfully
-                    onAdLoadedCallback?.invoke()
+                    // preload()'s onSuccess reports onAdLoaded to the app
                     onSuccess()
                 }
 

@@ -92,6 +92,10 @@ class BannerAdView @JvmOverloads constructor(
     
     // Waterfall support
     private var bannerWaterfall: BannerWaterfall? = null
+    /** Releases the waterfall banner on display. Providers leave that to whoever shows it. */
+    private var releaseShownBanner: (() -> Unit)? = null
+    /** Bumped by [cleanup]; a load started before it must not touch the view afterwards. */
+    private var loadGeneration = 0
     private val useWaterfall: Boolean
         get() = AdProviderConfig.getBannerChain().isNotEmpty()
 
@@ -196,7 +200,7 @@ class BannerAdView @JvmOverloads constructor(
                 stopAutoRefresh()
             }
             Lifecycle.Event.ON_DESTROY -> {
-                cleanup()
+                destroyAd()
             }
             else -> { /* Handle other events if needed */ }
         }
@@ -332,6 +336,7 @@ class BannerAdView @JvmOverloads constructor(
         adSize?.let { this.currentBannerSize = it }
         this.callback = callback
         lastReportedInlineHeightDp = 0
+        loadAttempt.set(0) // a new load gets its own retries, as for the other formats
         // Reflect a size passed here (e.g. INLINE_ADAPTIVE) on the placeholder straight away
         if (adSize != null) adjustShimmerLayout()
 
@@ -527,7 +532,11 @@ class BannerAdView @JvmOverloads constructor(
             
             // Destroy the previous AdView (if any) before replacing it to avoid
             // leaking a WebView-backed view on every reload/auto-refresh
-            adView?.destroy()
+            adView?.let { old ->
+                (old.parent as? ViewGroup)?.removeView(old)
+                old.destroy()
+            }
+            releaseWaterfallBanner()
 
             // Create AdView (Next-Gen SDK: ad unit id and size are no longer set
             // on the AdView itself - setAdUnitId()/setAdSize() are gone - both are
@@ -669,8 +678,10 @@ class BannerAdView @JvmOverloads constructor(
         adUnitId: String,
         callback: AdLoadCallback?
     ): com.google.android.libraries.ads.mobile.sdk.common.AdLoadCallback<BannerAd> {
+        val generation = loadGeneration
         return object : com.google.android.libraries.ads.mobile.sdk.common.AdLoadCallback<BannerAd> {
             override fun onAdLoaded(bannerAd: BannerAd) {
+                if (generation != loadGeneration) return // cleanup() already destroyed the AdView
                 // Wire click/open/close/impression/paid events on the BannerAd -
                 // Next-Gen SDK callbacks fire on a background thread, so each
                 // dispatch to the (possibly UI-touching) external callback is
@@ -737,11 +748,18 @@ class BannerAdView @JvmOverloads constructor(
                     }
                 }
 
-                handleAdLoadSuccess(adUnitId, callback, inlineHeightDp)
+                ensureMainThread {
+                    if (generation == loadGeneration) handleAdLoadSuccess(adUnitId, callback, inlineHeightDp)
+                }
             }
 
             override fun onAdFailedToLoad(adError: LoadAdError) {
-                handleAdLoadFailure(adUnitId, adError, callback, "AdMob load failure")
+                // A failure after destroyAd() must not schedule a retry for a banner that is gone
+                ensureMainThread {
+                    if (generation == loadGeneration) {
+                        handleAdLoadFailure(adUnitId, adError, callback, "AdMob load failure")
+                    }
+                }
             }
         }
     }
@@ -856,6 +874,8 @@ class BannerAdView @JvmOverloads constructor(
                 AdDebugUtils.logEvent(adUnitId, "MaxRetriesReached", "Max retries reached for $adUnitId", false)
                 visibility = View.GONE
                 callback?.onFailedToLoad(error)
+                // One unfilled refresh must not end auto-refresh for good
+                if (autoRefreshEnabled && isAttachedToWindow) scheduleNextRefresh()
             }
         }
     }
@@ -1080,6 +1100,8 @@ class BannerAdView @JvmOverloads constructor(
             override fun onBannerLoaded(bannerView: View) {
                 ensureMainThread {
                     layBannerAd.removeAllViews()
+                    releaseWaterfallBanner()
+                    releaseShownBanner = { waterfall.releaseBanner(bannerView) }
                     val parent = bannerView.parent as? ViewGroup
                     parent?.removeView(bannerView)
                     layBannerAd.addView(bannerView, centeredBannerLayoutParams())
@@ -1207,6 +1229,9 @@ class BannerAdView @JvmOverloads constructor(
     
     private fun scheduleNextRefresh() {
         if (!autoRefreshEnabled) return
+        // A load that ends while the host is paused must not refresh in the background;
+        // ON_RESUME schedules again.
+        if (registeredLifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) == false) return
         
         stopAutoRefresh() // Clear any existing scheduled refresh
         
@@ -1239,7 +1264,12 @@ class BannerAdView @JvmOverloads constructor(
             pendingInlineLayout?.let { removeOnLayoutChangeListener(it) }
             pendingInlineLayout = null
             clearInlineHeightWatcher()
+            loadGeneration++
+            isAdLoading.set(false) // or the view could never load again
             adView?.destroy()
+            adView = null
+            releaseWaterfallBanner()
+            layBannerAd.removeAllViews() // the destroyed banner must not count as loaded
 
             // Unregister from the host lifecycle - it holds a strong reference to this
             // view, which would otherwise outlive the view itself on a long-lived host
@@ -1252,20 +1282,34 @@ class BannerAdView @JvmOverloads constructor(
         }
     }
 
+    private fun releaseWaterfallBanner() {
+        releaseShownBanner?.invoke()
+        releaseShownBanner = null
+    }
+
+    /** The banner on display: the AdMob view, or whichever view the waterfall filled with. */
+    private val shownBanner: View? get() = layBannerAd.getChildAt(0)
+
     fun hideAd() {
-        adView?.visibility = View.GONE
+        shownBanner?.visibility = View.GONE
         shimmerFrameLayout.visibility = View.GONE
     }
 
     fun showAd() {
+        if (BillingConfig.getPurchaseProvider().isPurchased()) {
+            shimmerFrameLayout.stopShimmer()
+            shimmerFrameLayout.visibility = View.GONE
+            visibility = View.GONE
+            return
+        }
         visibility = View.VISIBLE
-        if (adView != null && !isAdLoading.get()) {
+        if (isAdLoaded()) {
             // Ad is loaded, show the ad
-            adView?.visibility = View.VISIBLE
+            shownBanner?.visibility = View.VISIBLE
             shimmerFrameLayout.visibility = View.GONE
         } else {
             // No ad loaded or loading in progress, show shimmer
-            adView?.visibility = View.GONE
+            shownBanner?.visibility = View.GONE
             shimmerFrameLayout.visibility = View.VISIBLE
             shimmerFrameLayout.startShimmer()
         }
@@ -1309,7 +1353,7 @@ class BannerAdView @JvmOverloads constructor(
      * Checks if an ad is currently loaded and ready to display.
      */
     fun isAdLoaded(): Boolean {
-        return adView != null && !isAdLoading.get()
+        return shownBanner != null && !isAdLoading.get()
     }
     
     /**

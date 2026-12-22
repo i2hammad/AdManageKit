@@ -305,6 +305,7 @@ object RewardedAdManager {
                     // is still current, so it clears no flags, fails no waiting callers and asks
                     // for no retry — the load that replaced it will answer for all of those.
                     Log.d(TAG, "Stale load failed, ignoring: ${adError.message}")
+                    if (!isLoading) notifyPendingLoadFailure(adError)
                     return@runOnMain
                 }
                 isLoading = false
@@ -497,36 +498,7 @@ object RewardedAdManager {
 
         // If already loading, attach to the in-flight load instead of starting a duplicate one
         if (isLoading) {
-            Log.d(TAG, "Ad already loading, attaching to in-flight load")
-            var pendingCallbackCalled = false
-            val pendingCallback = object : OnRewardedAdLoadCallback {
-                override fun onAdLoaded() {
-                    if (!pendingCallbackCalled) {
-                        pendingCallbackCalled = true
-                        callback.onAdLoaded()
-                    }
-                }
-
-                override fun onAdFailedToLoad(error: LoadAdError) {
-                    if (!pendingCallbackCalled) {
-                        pendingCallbackCalled = true
-                        callback.onAdFailedToLoad(error)
-                    }
-                }
-            }
-            synchronized(pendingLoadCallbacks) { pendingLoadCallbacks.add(pendingCallback) }
-
-            // Honor the timeout for the attached caller as well
-            Handler(Looper.getMainLooper()).postDelayed({
-                if (!pendingCallbackCalled) {
-                    pendingCallbackCalled = true
-                    synchronized(pendingLoadCallbacks) { pendingLoadCallbacks.remove(pendingCallback) }
-                    Log.d(TAG, "In-flight ad load timed out for attached caller")
-                    callback.onAdFailedToLoad(
-                        LoadAdError(LoadAdError.ErrorCode.TIMEOUT, "Ad loading timed out", null)
-                    )
-                }
-            }, timeoutMillis)
+            attachToInFlightLoad(timeoutMillis, callback)
             return
         }
 
@@ -565,6 +537,7 @@ object RewardedAdManager {
                 // that is still running. callbackCalled already covers this call's own caller.
                 if (isStale(token)) {
                     Log.d(TAG, "Stale load failed, ignoring: ${adError.message}")
+                    if (!isLoading) notifyPendingLoadFailure(adError)
                     return@runOnMain
                 }
                 isLoading = false
@@ -686,7 +659,7 @@ object RewardedAdManager {
                 Log.d(TAG, "Ad dismissed fullscreen content.")
                 AdDebugUtils.logEvent(adUnitId, "onAdDismissed", "Rewarded ad dismissed", true)
                 isShowingAd = false
-                rewardedAd = null
+                if (rewardedAd === ad) rewardedAd = null
 
                 // Log Firebase event for ad dismissed
                 val params = Bundle().apply {
@@ -703,11 +676,11 @@ object RewardedAdManager {
             override fun onAdFailedToShowFullScreenContent(adError: FullScreenContentError) = runOnMain {
                 Log.e(TAG, "Ad failed to show fullscreen content: ${adError.message}")
                 AdDebugUtils.logEvent(adUnitId, "onFailedToShow", "Rewarded ad failed to show: ${adError.message}", false)
-                // Only reset state owned by this ad - don't clobber a different ad that is showing
-                if (rewardedAd === ad) {
-                    isShowingAd = false
-                    rewardedAd = null
-                }
+                // Only one ad holds the showing slot, and it is this one. The loaded ad may
+                // already be a newer one, though: leaving isShowingAd set for that case would
+                // block every later show.
+                isShowingAd = false
+                if (rewardedAd === ad) rewardedAd = null
 
                 val params = Bundle().apply {
                     putString(FirebaseAnalytics.Param.AD_UNIT_NAME, adUnitId)
@@ -909,6 +882,9 @@ object RewardedAdManager {
             override fun onAdFailedToLoad(error: AdKitAdError) {
                 if (isStale(token)) {
                     Log.d(TAG, "Stale waterfall load failed, ignoring: ${error.message}")
+                    if (!isLoading) {
+                        notifyPendingLoadFailure(LoadAdError(LoadAdError.ErrorCode.INTERNAL_ERROR, error.message, null))
+                    }
                     return
                 }
                 isLoading = false
@@ -1004,6 +980,40 @@ object RewardedAdManager {
         })
     }
 
+    /** Answers [callback] with the running load's result, or a timeout if that comes first. */
+    private fun attachToInFlightLoad(timeoutMillis: Long, callback: OnRewardedAdLoadCallback) {
+        Log.d(TAG, "Ad already loading, attaching to in-flight load")
+        var pendingCallbackCalled = false
+        val pendingCallback = object : OnRewardedAdLoadCallback {
+            override fun onAdLoaded() {
+                if (!pendingCallbackCalled) {
+                    pendingCallbackCalled = true
+                    callback.onAdLoaded()
+                }
+            }
+
+            override fun onAdFailedToLoad(error: LoadAdError) {
+                if (!pendingCallbackCalled) {
+                    pendingCallbackCalled = true
+                    callback.onAdFailedToLoad(error)
+                }
+            }
+        }
+        synchronized(pendingLoadCallbacks) { pendingLoadCallbacks.add(pendingCallback) }
+
+        // Honor the timeout for the attached caller as well
+        Handler(Looper.getMainLooper()).postDelayed({
+            if (!pendingCallbackCalled) {
+                pendingCallbackCalled = true
+                synchronized(pendingLoadCallbacks) { pendingLoadCallbacks.remove(pendingCallback) }
+                Log.d(TAG, "In-flight ad load timed out for attached caller")
+                callback.onAdFailedToLoad(
+                    LoadAdError(LoadAdError.ErrorCode.TIMEOUT, "Ad loading timed out", null)
+                )
+            }
+        }, timeoutMillis)
+    }
+
     private fun loadViaWaterfallWithTimeout(
         context: Context,
         timeoutMillis: Long,
@@ -1017,6 +1027,8 @@ object RewardedAdManager {
             return
         }
         if (rewardedWaterfall?.isAdReady() == true) { callback.onAdLoaded(); return }
+        // Starting a second chain would make the running one stale and strand its caller
+        if (isLoading) { attachToInFlightLoad(timeoutMillis, callback); return }
 
         isLoading = true
         val token = beginLoad()
@@ -1047,6 +1059,9 @@ object RewardedAdManager {
                 // AdMob path for the full reasoning. callbackCalled covers its own caller.
                 if (isStale(token)) {
                     Log.d(TAG, "Stale waterfall load failed, ignoring: ${error.message}")
+                    if (!isLoading) {
+                        notifyPendingLoadFailure(LoadAdError(LoadAdError.ErrorCode.INTERNAL_ERROR, error.message, null))
+                    }
                     return
                 }
                 isLoading = false
@@ -1090,6 +1105,10 @@ object RewardedAdManager {
             return
         }
 
+        // Claim the slot before show(), like showAd(): a second tap would otherwise find the
+        // ad consumed, report a dismissal and start a load over the ad still on screen.
+        isShowingAd = true
+
         // Bundled providers already marshal to main, but third-party/custom providers
         // registered through AdProviderConfig need not - marshal here so the
         // main-thread guarantee holds for every provider, not just the shipped ones.
@@ -1103,7 +1122,7 @@ object RewardedAdManager {
 
             override fun onAdDismissed() = runOnMain {
                 isShowingAd = false
-                rewardedWaterfall = null
+                if (rewardedWaterfall === waterfall) rewardedWaterfall = null
                 val params = Bundle().apply {
                     putString(FirebaseAnalytics.Param.AD_UNIT_NAME, adUnitId)
                 }
@@ -1116,7 +1135,7 @@ object RewardedAdManager {
 
             override fun onAdFailedToShow(error: AdKitAdError) = runOnMain {
                 isShowingAd = false
-                rewardedWaterfall = null
+                if (rewardedWaterfall === waterfall) rewardedWaterfall = null
                 val params = Bundle().apply {
                     putString(FirebaseAnalytics.Param.AD_UNIT_NAME, adUnitId)
                     putString("ad_error_code", "${error.code}")

@@ -81,6 +81,7 @@ public interface SubscriptionVerificationCallback {
         private final long expiryTimeMillis;
         private final String subscriptionState;
         private final boolean isAutoRenewing;
+        private final boolean autoRenewingSet;
         private final String linkedPurchaseToken;
         private final long startTimeMillis;
 
@@ -88,6 +89,7 @@ public interface SubscriptionVerificationCallback {
             this.expiryTimeMillis = builder.expiryTimeMillis;
             this.subscriptionState = builder.subscriptionState;
             this.isAutoRenewing = builder.isAutoRenewing;
+            this.autoRenewingSet = builder.autoRenewingSet;
             this.linkedPurchaseToken = builder.linkedPurchaseToken;
             this.startTimeMillis = builder.startTimeMillis;
         }
@@ -115,6 +117,11 @@ public interface SubscriptionVerificationCallback {
          */
         public boolean isAutoRenewing() {
             return isAutoRenewing;
+        }
+
+        /** Whether {@link Builder#setAutoRenewing} was called at all. */
+        boolean isAutoRenewingSet() {
+            return autoRenewingSet;
         }
 
         /**
@@ -146,6 +153,7 @@ public interface SubscriptionVerificationCallback {
             private long expiryTimeMillis;
             private String subscriptionState;
             private boolean isAutoRenewing;
+            private boolean autoRenewingSet;
             private String linkedPurchaseToken;
             private long startTimeMillis;
 
@@ -161,6 +169,7 @@ public interface SubscriptionVerificationCallback {
 
             public Builder setAutoRenewing(boolean autoRenewing) {
                 this.isAutoRenewing = autoRenewing;
+                this.autoRenewingSet = true;
                 return this;
             }
 
